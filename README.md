@@ -13,12 +13,18 @@ hr-nexus-backend/
 │   ├── core/config.py
 │   ├── db/
 │   │   ├── base.py
+│   │   ├── init_db.py
 │   │   └── session.py
 │   ├── models/
+│   │   ├── auth.py
+│   │   ├── employee.py
+│   │   └── organization.py
 │   ├── schemas/health.py
 │   ├── services/
 │   └── main.py
-├── tests/test_health.py
+├── tests/
+│   ├── test_health.py
+│   └── test_models.py
 ├── .env
 ├── .env.example
 ├── pyproject.toml
@@ -52,14 +58,34 @@ POSTGRES_PASSWORD=postgres
 POSTGRES_DB=hr_nexus_db
 ```
 
+## Create Tables & Seed Data
+
+Run this after adding new tables, models, or seed data (safe to re-run; creates new tables and inserts missing default roles `ADMIN`, `HR`, `MANAGER`, `EMPLOYEE`):
+
+With `(.venv)` activated:
+
+```powershell
+python -m app.db.init_db
+```
+
+Or without activating `.venv`:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.db.init_db
+```
+
+> Note: `Base.metadata.create_all` creates **new** tables that do not exist yet. If you modify columns on an existing table later, update the table schema or use migrations (e.g., Alembic).
+
 ## Run Development Server
 
-### PowerShell (activate `.venv` and run `uvicorn`)
+### PowerShell (with `(.venv)` active)
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-uvicorn app.main:app --reload
+python -m uvicorn app.main:app --reload
 ```
+
+> Note: Use `python -m uvicorn ...` (and `python -m pytest ...`) instead of `uvicorn` / `pytest` directly if Windows Application Control blocks `.exe` shims in `.venv\Scripts\`.
 
 If PowerShell blocks `Activate.ps1` with a script execution error, run this once and try again:
 
@@ -81,10 +107,10 @@ Interactive API docs and health endpoints:
 
 ## Run Tests
 
-With `.venv` activated:
+With `(.venv)` activated:
 
 ```powershell
-pytest -v
+python -m pytest -v
 ```
 
 Or without activating `.venv`:
