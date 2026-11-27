@@ -1,4 +1,4 @@
-"""Health check response schema."""
+"""Health check response schemas."""
 
 from pydantic import BaseModel
 
@@ -10,3 +10,13 @@ class HealthResponse(BaseModel):
     service: str
     version: str
     environment: str
+    database: str
+    database_name: str
+
+
+class DatabaseHealthResponse(BaseModel):
+    """Schema returned by the PostgreSQL database health endpoint."""
+
+    status: str
+    database: str
+    detail: str | None = None

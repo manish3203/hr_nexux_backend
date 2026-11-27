@@ -1,5 +1,6 @@
 """FastAPI application entrypoint for hr-nexus-backend."""
 
+import logging
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -8,12 +9,33 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
 from app.core.config import get_settings
+from app.db.session import check_database_connection, engine
+
+logger = logging.getLogger("uvicorn.error")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Manage application startup and shutdown lifecycle."""
+    """Verify PostgreSQL connectivity on startup and dispose the engine on shutdown."""
+    settings = get_settings()
+    is_connected, error = check_database_connection()
+    if is_connected:
+        logger.info(
+            "Connected to PostgreSQL database '%s' at %s:%s",
+            settings.POSTGRES_DB,
+            settings.POSTGRES_HOST,
+            settings.POSTGRES_PORT,
+        )
+    else:
+        logger.warning(
+            "Could not connect to PostgreSQL database '%s' at %s:%s (%s)",
+            settings.POSTGRES_DB,
+            settings.POSTGRES_HOST,
+            settings.POSTGRES_PORT,
+            error,
+        )
     yield
+    engine.dispose()
 
 
 def create_app() -> FastAPI:
