@@ -1,4 +1,4 @@
-"""SQLAlchemy models for authentication, users, and roles."""
+"""SQLAlchemy ORM models for roles, users, and user_roles."""
 
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -8,6 +8,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -29,7 +30,7 @@ class Role(Base):
     __table_args__ = (UniqueConstraint("name", name="uq_roles_name"),)
 
     id: Mapped[int] = mapped_column(
-        BigInteger,
+        BigInteger().with_variant(Integer, "sqlite"),
         primary_key=True,
         autoincrement=True,
         nullable=False,
@@ -51,7 +52,7 @@ class User(Base):
     )
 
     id: Mapped[int] = mapped_column(
-        BigInteger,
+        BigInteger().with_variant(Integer, "sqlite"),
         primary_key=True,
         autoincrement=True,
         nullable=False,
@@ -76,6 +77,19 @@ class User(Base):
         server_default=func.current_timestamp(),
         nullable=True,
     )
+    must_change_password: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=text("TRUE"),
+        nullable=False,
+    )
+    failed_login_attempts: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default=text("0"),
+        nullable=False,
+    )
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     employee: Mapped["Employee"] = relationship(back_populates="user")
     user_roles: Mapped[list["UserRole"]] = relationship(back_populates="user")
@@ -90,7 +104,7 @@ class UserRole(Base):
     )
 
     id: Mapped[int] = mapped_column(
-        BigInteger,
+        BigInteger().with_variant(Integer, "sqlite"),
         primary_key=True,
         autoincrement=True,
         nullable=False,

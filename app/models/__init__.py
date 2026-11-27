@@ -1,16 +1,12 @@
-"""Domain models package."""
+"""Domain models package (strictly scoped to Auth module)."""
 
 from app.models.auth import Role, User, UserRole
-from app.models.employee import Employee, EmployeeAddress, EmployeeDocument
-from app.models.organization import Company, Department, Designation
+from app.models.company import Company
+from app.models.employee import Employee
 
 __all__ = [
     "Company",
-    "Department",
-    "Designation",
     "Employee",
-    "EmployeeAddress",
-    "EmployeeDocument",
     "Role",
     "User",
     "UserRole",

@@ -1,0 +1,328 @@
+"""Authentication business logic (registration, login, lockout, password change)."""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from app.core.config import Settings
+from app.core.errors import (
+    AccountLockedError,
+    DuplicateEmailError,
+    DuplicateUsernameError,
+    InactiveAccountError,
+    InvalidCredentialsError,
+    InvalidOldPasswordError,
+    ResourceNotFoundError,
+    SamePasswordError,
+)
+from app.core.guards import ROLE_ADMIN, ROLE_EMPLOYEE
+from app.core.logging import get_logger
+from app.core.security import (
+    TOKEN_TYPE_ACCESS,
+    TOKEN_TYPE_PASSWORD_CHANGE,
+    create_access_token,
+    create_password_change_token,
+    hash_password,
+    validate_password_policy,
+    verify_password,
+)
+from app.repositories.interfaces import UnitOfWorkProtocol
+
+logger = get_logger("services.auth")
+
+
+@dataclass(frozen=True, slots=True)
+class RegisterCompanyCommand:
+    """Service input for registering a new company and initial admin."""
+
+    company_name: str
+    company_email: str
+    first_name: str
+    last_name: str
+    email: str
+    username: str
+    password: str
+
+
+@dataclass(frozen=True, slots=True)
+class UserDTO:
+    """Safe user output DTO."""
+
+    id: int
+    employee_id: int
+    company_id: int
+    username: str | None
+    email: str | None
+    is_active: bool
+    must_change_password: bool
+    roles: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class CompanyDTO:
+    """Safe company output DTO."""
+
+    id: int
+    name: str
+    email: str | None
+    is_active: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AuthSessionResult:
+    """Output DTO for registration, login, and password change."""
+
+    access_token: str
+    token_scope: str
+    must_change_password: bool
+    user: UserDTO
+    company: CompanyDTO | None = None
+
+
+class AuthService:
+    """Encapsulates authentication, lockout, and registration business rules."""
+
+    def __init__(self, uow: UnitOfWorkProtocol, settings: Settings) -> None:
+        self._uow = uow
+        self._settings = settings
+
+    def register_company(self, cmd: RegisterCompanyCommand) -> AuthSessionResult:
+        """Create company, initial employee, admin user, and roles atomically."""
+        company_email = cmd.company_email.strip().lower()
+        user_email = cmd.email.strip().lower()
+        username = cmd.username.strip()
+
+        validate_password_policy(cmd.password)
+
+        if self._uow.companies.get_by_email(company_email) is not None:
+            raise DuplicateEmailError("Company email is already registered")
+        if self._uow.users.get_by_email(user_email) is not None:
+            raise DuplicateEmailError("User email is already registered")
+        if self._uow.users.get_by_username(username) is not None:
+            raise DuplicateUsernameError("Username is already taken")
+
+        admin_role = self._uow.roles.get_by_name(ROLE_ADMIN)
+        employee_role = self._uow.roles.get_by_name(ROLE_EMPLOYEE)
+        if admin_role is None or employee_role is None:
+            raise ResourceNotFoundError("Required system roles are not seeded")
+
+        password_hash = hash_password(cmd.password, cost=self._settings.BCRYPT_COST)
+        today = datetime.now(UTC).date()
+
+        with self._uow:
+            company = self._uow.companies.create(
+                name=cmd.company_name.strip(),
+                email=company_email,
+            )
+            employee = self._uow.employees.create(
+                company_id=company.id,
+                first_name=cmd.first_name.strip(),
+                last_name=cmd.last_name.strip(),
+                email=user_email,
+                joining_date=today,
+            )
+            user = self._uow.users.create(
+                employee_id=employee.id,
+                username=username,
+                email=user_email,
+                password_hash=password_hash,
+                must_change_password=False,
+            )
+            self._uow.roles.assign_role(user.id, admin_role.id)
+            self._uow.roles.assign_role(user.id, employee_role.id)
+
+        roles = [ROLE_ADMIN, ROLE_EMPLOYEE]
+        token = create_access_token(
+            user_id=user.id,
+            employee_id=employee.id,
+            company_id=company.id,
+            roles=roles,
+            secret_key=self._settings.JWT_SECRET_KEY,
+            algorithm=self._settings.JWT_ALGORITHM,
+            expires_minutes=self._settings.ACCESS_TOKEN_EXPIRE_MINUTES,
+        )
+        logger.info("Registered company_id=%s admin user_id=%s", company.id, user.id)
+
+        return AuthSessionResult(
+            access_token=token,
+            token_scope=TOKEN_TYPE_ACCESS,
+            must_change_password=False,
+            user=UserDTO(
+                id=user.id,
+                employee_id=employee.id,
+                company_id=company.id,
+                username=user.username,
+                email=user.email,
+                is_active=bool(user.is_active),
+                must_change_password=False,
+                roles=roles,
+            ),
+            company=CompanyDTO(
+                id=company.id,
+                name=company.name,
+                email=company.email,
+                is_active=bool(company.is_active),
+            ),
+        )
+
+    def login(
+        self,
+        email: str,
+        password: str,
+        *,
+        now: datetime | None = None,
+    ) -> AuthSessionResult:
+        """Authenticate a user, enforce lockout policy, and issue normal or restricted JWT."""
+        normalized_email = email.strip().lower()
+        current_time = now if now is not None else datetime.now(UTC).replace(tzinfo=None)
+
+        user = self._uow.users.get_by_email(normalized_email)
+        if user is None:
+            raise InvalidCredentialsError()
+
+        if not user.is_active:
+            raise InactiveAccountError()
+
+        if user.locked_until is not None:
+            if user.locked_until > current_time:
+                raise AccountLockedError()
+            user.failed_login_attempts = 0
+            user.locked_until = None
+
+        if not verify_password(password, user.password_hash):
+            user.failed_login_attempts += 1
+            should_lock = (
+                user.failed_login_attempts >= self._settings.MAX_FAILED_LOGIN_ATTEMPTS
+            )
+            if should_lock:
+                user.locked_until = current_time + timedelta(
+                    minutes=self._settings.LOCKOUT_DURATION_MINUTES
+                )
+            with self._uow:
+                self._uow.users.save(user)
+
+            logger.warning(
+                "Failed login attempt user_id=%s attempts=%s locked=%s",
+                user.id,
+                user.failed_login_attempts,
+                should_lock,
+            )
+            if should_lock:
+                raise AccountLockedError()
+            raise InvalidCredentialsError()
+
+        with self._uow:
+            user.failed_login_attempts = 0
+            user.locked_until = None
+            user.last_login_at = current_time
+            self._uow.users.save(user)
+
+        employee = self._uow.employees.get_by_id(user.employee_id)
+        if employee is None:
+            raise ResourceNotFoundError("Employee record not found")
+
+        roles = [r.name for r in self._uow.roles.get_user_roles(user.id) if r.name]
+
+        if user.must_change_password:
+            token = create_password_change_token(
+                user_id=user.id,
+                employee_id=employee.id,
+                company_id=employee.company_id,
+                roles=roles,
+                secret_key=self._settings.JWT_SECRET_KEY,
+                algorithm=self._settings.JWT_ALGORITHM,
+                expires_minutes=self._settings.PASSWORD_CHANGE_TOKEN_EXPIRE_MINUTES,
+            )
+            token_scope = TOKEN_TYPE_PASSWORD_CHANGE
+        else:
+            token = create_access_token(
+                user_id=user.id,
+                employee_id=employee.id,
+                company_id=employee.company_id,
+                roles=roles,
+                secret_key=self._settings.JWT_SECRET_KEY,
+                algorithm=self._settings.JWT_ALGORITHM,
+                expires_minutes=self._settings.ACCESS_TOKEN_EXPIRE_MINUTES,
+            )
+            token_scope = TOKEN_TYPE_ACCESS
+
+        logger.info(
+            "User logged in user_id=%s company_id=%s must_change_password=%s",
+            user.id,
+            employee.company_id,
+            user.must_change_password,
+        )
+
+        return AuthSessionResult(
+            access_token=token,
+            token_scope=token_scope,
+            must_change_password=bool(user.must_change_password),
+            user=UserDTO(
+                id=user.id,
+                employee_id=employee.id,
+                company_id=employee.company_id,
+                username=user.username,
+                email=user.email,
+                is_active=bool(user.is_active),
+                must_change_password=bool(user.must_change_password),
+                roles=roles,
+            ),
+        )
+
+    def change_password(
+        self,
+        *,
+        user_id: int,
+        company_id: int,
+        old_password: str,
+        new_password: str,
+    ) -> AuthSessionResult:
+        """Verify old password, apply new password, clear must_change_password, and issue access token."""
+        user = self._uow.users.get_by_id_and_company(user_id, company_id)
+        if user is None:
+            raise ResourceNotFoundError("User not found")
+        if not user.is_active:
+            raise InactiveAccountError()
+
+        if not verify_password(old_password, user.password_hash):
+            raise InvalidOldPasswordError()
+
+        if new_password == old_password:
+            raise SamePasswordError()
+
+        validate_password_policy(new_password)
+
+        new_hash = hash_password(new_password, cost=self._settings.BCRYPT_COST)
+        with self._uow:
+            user.password_hash = new_hash
+            user.must_change_password = False
+            user.failed_login_attempts = 0
+            user.locked_until = None
+            self._uow.users.save(user)
+
+        roles = [r.name for r in self._uow.roles.get_user_roles(user.id) if r.name]
+        token = create_access_token(
+            user_id=user.id,
+            employee_id=user.employee_id,
+            company_id=company_id,
+            roles=roles,
+            secret_key=self._settings.JWT_SECRET_KEY,
+            algorithm=self._settings.JWT_ALGORITHM,
+            expires_minutes=self._settings.ACCESS_TOKEN_EXPIRE_MINUTES,
+        )
+        logger.info("Password changed user_id=%s company_id=%s", user.id, company_id)
+
+        return AuthSessionResult(
+            access_token=token,
+            token_scope=TOKEN_TYPE_ACCESS,
+            must_change_password=False,
+            user=UserDTO(
+                id=user.id,
+                employee_id=user.employee_id,
+                company_id=company_id,
+                username=user.username,
+                email=user.email,
+                is_active=bool(user.is_active),
+                must_change_password=False,
+                roles=roles,
+            ),
+        )
