@@ -136,6 +136,14 @@ class ForbiddenRoleChangeError(DomainError):
     status_code = 400
 
 
+class ForbiddenUserActionError(DomainError):
+    """Raised when a user status/account action violates business safety rules."""
+
+    code = "FORBIDDEN_USER_ACTION"
+    message = "Requested user action is not permitted"
+    status_code = 400
+
+
 class RoleAlreadyAssignedError(DomainError):
     """Raised when attempting to assign a role the user already holds."""
 

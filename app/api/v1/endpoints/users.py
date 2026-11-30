@@ -1,6 +1,6 @@
-"""User provisioning and role management HTTP endpoints."""
+"""User provisioning, listing, status lifecycle, password reset, and role management endpoints."""
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 
 from app.api.dependencies import get_user_service
 from app.core.guards import ROLE_ADMIN, ROLE_HR, require_roles
@@ -11,11 +11,80 @@ from app.schemas.user import (
     CreateUserRequest,
     CreateUserResponse,
     EmployeeSummary,
+    ResetPasswordResponse,
+    UserListItem,
+    UserListResponse,
     UserRolesResponse,
+    UserStatusResponse,
 )
-from app.services.user_service import CreateUserCommand, UserService
+from app.services.auth_service import UserDTO
+from app.services.user_service import CreateUserCommand, EmployeeDTO, RoleDTO, UserService
 
 router = APIRouter(prefix="/users", tags=["Users"])
+
+
+def _to_user_summary(dto: UserDTO) -> UserSummary:
+    return UserSummary(
+        id=dto.id,
+        employeeId=dto.employee_id,
+        companyId=dto.company_id,
+        username=dto.username,
+        email=dto.email,
+        isActive=dto.is_active,
+        mustChangePassword=dto.must_change_password,
+        roles=dto.roles,
+    )
+
+
+def _to_employee_summary(dto: EmployeeDTO) -> EmployeeSummary:
+    return EmployeeSummary(
+        id=dto.id,
+        companyId=dto.company_id,
+        employeeCode=dto.employee_code,
+        firstName=dto.first_name,
+        lastName=dto.last_name,
+        email=dto.email,
+        phone=dto.phone,
+        joiningDate=dto.joining_date,
+    )
+
+
+def _to_role_summary(dto: RoleDTO) -> RoleSummary:
+    return RoleSummary(id=dto.id, name=dto.name, description=dto.description)
+
+
+@router.get(
+    "",
+    response_model=UserListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List users in the caller's company",
+)
+def list_users(
+    isActive: bool | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    principal: TokenPayload = Depends(require_roles(ROLE_ADMIN, ROLE_HR)),
+    user_service: UserService = Depends(get_user_service),
+) -> UserListResponse:
+    """List paginated users within the caller's company (ADMIN or HR only)."""
+    result = user_service.list_users(
+        company_id=principal.company_id,
+        is_active=isActive,
+        limit=limit,
+        offset=offset,
+    )
+    return UserListResponse(
+        items=[
+            UserListItem(
+                user=_to_user_summary(item.user),
+                employee=_to_employee_summary(item.employee),
+            )
+            for item in result.items
+        ],
+        total=result.total,
+        limit=result.limit,
+        offset=result.offset,
+    )
 
 
 @router.post(
@@ -42,26 +111,78 @@ def create_user(
         ),
     )
     return CreateUserResponse(
-        user=UserSummary(
-            id=result.user.id,
-            employeeId=result.user.employee_id,
-            companyId=result.user.company_id,
-            username=result.user.username,
-            email=result.user.email,
-            isActive=result.user.is_active,
-            mustChangePassword=result.user.must_change_password,
-            roles=result.user.roles,
-        ),
-        employee=EmployeeSummary(
-            id=result.employee.id,
-            companyId=result.employee.company_id,
-            employeeCode=result.employee.employee_code,
-            firstName=result.employee.first_name,
-            lastName=result.employee.last_name,
-            email=result.employee.email,
-            phone=result.employee.phone,
-            joiningDate=result.employee.joining_date,
-        ),
+        user=_to_user_summary(result.user),
+        employee=_to_employee_summary(result.employee),
+        temporaryPassword=result.temporary_password,
+    )
+
+
+@router.put(
+    "/{user_id}/deactivate",
+    response_model=UserStatusResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Deactivate a user in the same company",
+)
+def deactivate_user(
+    user_id: int,
+    principal: TokenPayload = Depends(require_roles(ROLE_ADMIN)),
+    user_service: UserService = Depends(get_user_service),
+) -> UserStatusResponse:
+    """Deactivate a user account within the caller's company (ADMIN only)."""
+    user_dto = user_service.deactivate_user(
+        company_id=principal.company_id,
+        actor_user_id=principal.user_id,
+        target_user_id=user_id,
+    )
+    return UserStatusResponse(
+        user=_to_user_summary(user_dto),
+        message="User deactivated successfully",
+    )
+
+
+@router.put(
+    "/{user_id}/activate",
+    response_model=UserStatusResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Activate a user in the same company",
+)
+def activate_user(
+    user_id: int,
+    principal: TokenPayload = Depends(require_roles(ROLE_ADMIN)),
+    user_service: UserService = Depends(get_user_service),
+) -> UserStatusResponse:
+    """Activate a user account within the caller's company (ADMIN only)."""
+    user_dto = user_service.activate_user(
+        company_id=principal.company_id,
+        actor_user_id=principal.user_id,
+        target_user_id=user_id,
+    )
+    return UserStatusResponse(
+        user=_to_user_summary(user_dto),
+        message="User activated successfully",
+    )
+
+
+@router.post(
+    "/{user_id}/reset-password",
+    response_model=ResetPasswordResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Reset a user's password to a one-time temporary password",
+)
+def reset_password(
+    user_id: int,
+    principal: TokenPayload = Depends(require_roles(ROLE_ADMIN, ROLE_HR)),
+    user_service: UserService = Depends(get_user_service),
+) -> ResetPasswordResponse:
+    """Generate a new temporary password for a same-company user (ADMIN or HR)."""
+    result = user_service.reset_password(
+        company_id=principal.company_id,
+        actor_user_id=principal.user_id,
+        actor_roles=principal.roles,
+        target_user_id=user_id,
+    )
+    return ResetPasswordResponse(
+        user=_to_user_summary(result.user),
         temporaryPassword=result.temporary_password,
     )
 
@@ -87,10 +208,7 @@ def assign_role(
     return UserRolesResponse(
         userId=result.user_id,
         companyId=result.company_id,
-        roles=[
-            RoleSummary(id=r.id, name=r.name, description=r.description)
-            for r in result.roles
-        ],
+        roles=[_to_role_summary(r) for r in result.roles],
     )
 
 
@@ -115,8 +233,5 @@ def remove_role(
     return UserRolesResponse(
         userId=result.user_id,
         companyId=result.company_id,
-        roles=[
-            RoleSummary(id=r.id, name=r.name, description=r.description)
-            for r in result.roles
-        ],
+        roles=[_to_role_summary(r) for r in result.roles],
     )

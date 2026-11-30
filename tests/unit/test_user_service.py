@@ -1,6 +1,6 @@
 """Unit tests for UserService: temporary passwords, role rules, last-admin, tenant isolation."""
 
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -8,9 +8,12 @@ from app.core.errors import (
     DuplicateEmailError,
     DuplicateEmployeeCodeError,
     ForbiddenRoleChangeError,
+    ForbiddenUserActionError,
+    InsufficientPermissionsError,
     ResourceNotFoundError,
     RoleAlreadyAssignedError,
 )
+from app.core.guards import ROLE_ADMIN, ROLE_HR
 from app.core.security import validate_password_policy, verify_password
 from app.services.auth_service import AuthService, RegisterCompanyCommand
 from app.services.user_service import CreateUserCommand, UserService
@@ -185,3 +188,155 @@ def test_role_rules_last_admin_employee_and_tenant_isolation() -> None:
             company_id=comp_a.company.id,
             user_id=comp_b.user.id,
         )
+
+
+def test_list_users_deactivate_activate_reset_password_and_roles() -> None:
+    """Verify listing, status lifecycle, password reset privilege rules, and role listing."""
+    settings = make_test_settings()
+    uow = FakeUnitOfWork()
+    auth_service = AuthService(uow=uow, settings=settings)
+    user_service = UserService(uow=uow, settings=settings)
+
+    comp_a = auth_service.register_company(
+        RegisterCompanyCommand(
+            company_name="Company A",
+            company_email="a@companya.com",
+            first_name="Admin",
+            last_name="A",
+            email="admin@companya.com",
+            username="admin_a",
+            password="Password123",
+        )
+    )
+    comp_b = auth_service.register_company(
+        RegisterCompanyCommand(
+            company_name="Company B",
+            company_email="b@companyb.com",
+            first_name="Admin",
+            last_name="B",
+            email="admin@companyb.com",
+            username="admin_b",
+            password="Password123",
+        )
+    )
+    assert comp_a.company is not None and comp_b.company is not None
+
+    hr_user = user_service.create_user(
+        company_id=comp_a.company.id,
+        cmd=CreateUserCommand(
+            first_name="Priya",
+            last_name="HR",
+            email="priya@companya.com",
+            joining_date=date(2026, 11, 2),
+        ),
+    )
+    user_service.assign_role(
+        company_id=comp_a.company.id,
+        target_user_id=hr_user.user.id,
+        role_name="HR",
+    )
+
+    # list_users is strictly tenant-scoped
+    listed = user_service.list_users(company_id=comp_a.company.id, limit=10, offset=0)
+    assert listed.total == 2
+    assert {item.user.email for item in listed.items} == {
+        "admin@companya.com",
+        "priya@companya.com",
+    }
+
+    # Self-deactivation and last-active-ADMIN deactivation are blocked
+    with pytest.raises(ForbiddenUserActionError):
+        user_service.deactivate_user(
+            company_id=comp_a.company.id,
+            actor_user_id=comp_a.user.id,
+            target_user_id=comp_a.user.id,
+        )
+
+    user_service.assign_role(
+        company_id=comp_a.company.id,
+        target_user_id=hr_user.user.id,
+        role_name="ADMIN",
+    )
+    # Remove ADMIN from Priya again or test deactivating Priya while Admin A stays active
+    deactivated = user_service.deactivate_user(
+        company_id=comp_a.company.id,
+        actor_user_id=comp_a.user.id,
+        target_user_id=hr_user.user.id,
+    )
+    assert deactivated.is_active is False
+
+    # Now Admin A is the last active ADMIN; even another actor cannot deactivate Admin A
+    with pytest.raises(ForbiddenUserActionError):
+        user_service.deactivate_user(
+            company_id=comp_a.company.id,
+            actor_user_id=hr_user.user.id,
+            target_user_id=comp_a.user.id,
+        )
+
+    # Filter list_users by is_active
+    active_only = user_service.list_users(company_id=comp_a.company.id, is_active=True)
+    assert active_only.total == 1
+    inactive_only = user_service.list_users(company_id=comp_a.company.id, is_active=False)
+    assert inactive_only.total == 1
+
+    # Simulate lockout on Priya before activating -> activation clears lockout
+    priya_record = uow.users.get_by_email("priya@companya.com")
+    assert priya_record is not None
+    priya_record.failed_login_attempts = 5
+    priya_record.locked_until = datetime(2026, 12, 1, 0, 0, 0)
+
+    activated = user_service.activate_user(
+        company_id=comp_a.company.id,
+        actor_user_id=comp_a.user.id,
+        target_user_id=hr_user.user.id,
+    )
+    assert activated.is_active is True
+    assert priya_record.failed_login_attempts == 0
+    assert priya_record.locked_until is None
+
+    # HR cannot reset an ADMIN's password
+    with pytest.raises(InsufficientPermissionsError):
+        user_service.reset_password(
+            company_id=comp_a.company.id,
+            actor_user_id=hr_user.user.id,
+            actor_roles=(ROLE_HR,),
+            target_user_id=comp_a.user.id,
+        )
+
+    # ADMIN can reset Priya's password; temp password meets policy and hash matches
+    reset_res = user_service.reset_password(
+        company_id=comp_a.company.id,
+        actor_user_id=comp_a.user.id,
+        actor_roles=(ROLE_ADMIN,),
+        target_user_id=hr_user.user.id,
+    )
+    assert len(reset_res.temporary_password) == 12
+    validate_password_policy(reset_res.temporary_password)
+    assert reset_res.user.must_change_password is True
+    assert verify_password(reset_res.temporary_password, priya_record.password_hash) is True
+
+    # Cross-company status / reset checks fail with ResourceNotFoundError
+    for fn in (
+        lambda: user_service.deactivate_user(
+            company_id=comp_a.company.id,
+            actor_user_id=comp_a.user.id,
+            target_user_id=comp_b.user.id,
+        ),
+        lambda: user_service.activate_user(
+            company_id=comp_a.company.id,
+            actor_user_id=comp_a.user.id,
+            target_user_id=comp_b.user.id,
+        ),
+        lambda: user_service.reset_password(
+            company_id=comp_a.company.id,
+            actor_user_id=comp_a.user.id,
+            actor_roles=(ROLE_ADMIN,),
+            target_user_id=comp_b.user.id,
+        ),
+    ):
+        with pytest.raises(ResourceNotFoundError):
+            fn()
+
+    # list_roles returns all 4 seeded roles
+    roles = user_service.list_roles()
+    assert [r.name for r in roles] == ["ADMIN", "HR", "MANAGER", "EMPLOYEE"]

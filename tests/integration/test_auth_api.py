@@ -305,3 +305,85 @@ def test_must_change_password_flow_and_validation(
     assert me_resp.status_code == 200
     _assert_no_sensitive_fields(me_resp.json())
     assert me_resp.json()["user"]["email"] == "newbie@acme.com"
+
+
+def test_token_status_endpoint_and_24h_expiry(
+    client: TestClient,
+    db_session: Session,
+    register_company_factory,
+    test_settings: Settings,
+) -> None:
+    """GET /auth/token-status reports valid 24h, expired, invalid, missing, and inactive states."""
+    import jwt
+
+    reg = register_company_factory(email="alice@acme.com", username="alice_status")
+    assert reg["expiresIn"] == 86400
+    token = reg["accessToken"]
+
+    # Missing header
+    missing = client.get("/api/v1/auth/token-status")
+    assert missing.status_code == 200
+    assert missing.json()["valid"] is False
+    assert missing.json()["expired"] is False
+    assert missing.json()["reason"] == "MISSING_TOKEN"
+
+    # Malformed token
+    invalid = client.get(
+        "/api/v1/auth/token-status",
+        headers={"Authorization": "Bearer invalid.jwt.token"},
+    )
+    assert invalid.status_code == 200
+    assert invalid.json()["valid"] is False
+    assert invalid.json()["reason"] == "INVALID_TOKEN"
+
+    # Valid 24h token
+    ok = client.get(
+        "/api/v1/auth/token-status",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert ok.status_code == 200
+    ok_data = ok.json()
+    assert ok_data["valid"] is True
+    assert ok_data["expired"] is False
+    assert ok_data["tokenScope"] == "access"
+    assert ok_data["userId"] == reg["user"]["id"]
+    assert ok_data["remainingSeconds"] > 86000
+
+    # Expired token
+    expired_jwt = jwt.encode(
+        {
+            "sub": str(reg["user"]["id"]),
+            "userId": reg["user"]["id"],
+            "employeeId": reg["user"]["employeeId"],
+            "companyId": reg["company"]["id"],
+            "roles": ["ADMIN", "EMPLOYEE"],
+            "token_type": "access",
+            "iat": 1700000000,
+            "exp": 1700003600,
+        },
+        test_settings.JWT_SECRET_KEY,
+        algorithm=test_settings.JWT_ALGORITHM,
+    )
+    expired = client.get(
+        "/api/v1/auth/token-status",
+        headers={"Authorization": f"Bearer {expired_jwt}"},
+    )
+    assert expired.status_code == 200
+    assert expired.json()["valid"] is False
+    assert expired.json()["expired"] is True
+    assert expired.json()["reason"] == "TOKEN_EXPIRED"
+    assert expired.json()["remainingSeconds"] == 0
+
+    # Deactivated user invalidates session check
+    user = db_session.scalar(select(User).where(User.email == "alice@acme.com"))
+    assert user is not None
+    user.is_active = False
+    db_session.commit()
+
+    deactivated = client.get(
+        "/api/v1/auth/token-status",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert deactivated.status_code == 200
+    assert deactivated.json()["valid"] is False
+    assert deactivated.json()["reason"] == "ACCOUNT_INACTIVE"

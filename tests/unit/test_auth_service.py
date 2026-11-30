@@ -33,7 +33,7 @@ def make_test_settings() -> Settings:
         DATABASE_URL="sqlite:///:memory:",
         JWT_SECRET_KEY="unit-test-secret-key-at-least-32-characters-long",
         JWT_ALGORITHM="HS256",
-        ACCESS_TOKEN_EXPIRE_MINUTES=60,
+        ACCESS_TOKEN_EXPIRE_MINUTES=1440,
         PASSWORD_CHANGE_TOKEN_EXPIRE_MINUTES=15,
         BCRYPT_COST=10,
         MAX_FAILED_LOGIN_ATTEMPTS=5,
@@ -283,3 +283,75 @@ def test_register_fails_if_roles_not_seeded() -> None:
                 password="Password123",
             )
         )
+
+
+def test_token_status_valid_24h_expired_invalid_and_inactive() -> None:
+    """Verify 24h expiry metadata and token-status states for auto login/logout."""
+    import jwt
+
+    settings = make_test_settings()
+    uow = FakeUnitOfWork()
+    service = AuthService(uow=uow, settings=settings)
+
+    reg = service.register_company(
+        RegisterCompanyCommand(
+            company_name="Acme",
+            company_email="hr@acme.com",
+            first_name="Alice",
+            last_name="Admin",
+            email="alice@acme.com",
+            username="alice",
+            password="Password123",
+        )
+    )
+    assert reg.expires_in == 86400
+
+    # Missing & malformed tokens
+    missing = service.check_token_status(None)
+    assert missing.valid is False
+    assert missing.expired is False
+    assert missing.reason == "MISSING_TOKEN"
+
+    malformed = service.check_token_status("not.a.valid.jwt")
+    assert malformed.valid is False
+    assert malformed.expired is False
+    assert malformed.reason == "INVALID_TOKEN"
+
+    # Valid 24-hour token
+    valid = service.check_token_status(reg.access_token)
+    assert valid.valid is True
+    assert valid.expired is False
+    assert valid.reason is None
+    assert valid.token_scope == TOKEN_TYPE_ACCESS
+    assert valid.remaining_seconds > 86000
+    assert valid.roles == ["ADMIN", "EMPLOYEE"]
+
+    # Expired token
+    expired_jwt = jwt.encode(
+        {
+            "sub": str(reg.user.id),
+            "userId": reg.user.id,
+            "employeeId": reg.user.employee_id,
+            "companyId": reg.user.company_id,
+            "roles": ["ADMIN", "EMPLOYEE"],
+            "token_type": TOKEN_TYPE_ACCESS,
+            "iat": 1700000000,
+            "exp": 1700003600,
+        },
+        settings.JWT_SECRET_KEY,
+        algorithm=settings.JWT_ALGORITHM,
+    )
+    expired = service.check_token_status(expired_jwt)
+    assert expired.valid is False
+    assert expired.expired is True
+    assert expired.reason == "TOKEN_EXPIRED"
+    assert expired.remaining_seconds == 0
+
+    # Deactivated user invalidates existing valid token
+    user = uow.users.get_by_email("alice@acme.com")
+    assert user is not None
+    user.is_active = False
+    inactive = service.check_token_status(reg.access_token)
+    assert inactive.valid is False
+    assert inactive.expired is False
+    assert inactive.reason == "ACCOUNT_INACTIVE"

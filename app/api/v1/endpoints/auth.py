@@ -1,9 +1,10 @@
 """Authentication HTTP endpoints (no business logic or DB queries)."""
 
 from fastapi import APIRouter, Depends, status
+from fastapi.security import HTTPAuthorizationCredentials
 
 from app.api.dependencies import get_auth_service
-from app.core.guards import get_password_change_principal
+from app.core.guards import bearer_scheme, get_password_change_principal
 from app.core.security import TokenPayload
 from app.schemas.auth import (
     ChangePasswordRequest,
@@ -13,6 +14,7 @@ from app.schemas.auth import (
     LoginResponse,
     RegisterCompanyRequest,
     RegisterCompanyResponse,
+    TokenStatusResponse,
     UserSummary,
 )
 from app.services.auth_service import AuthService, RegisterCompanyCommand, UserDTO
@@ -58,6 +60,8 @@ def register_company(
     assert result.company is not None
     return RegisterCompanyResponse(
         accessToken=result.access_token,
+        expiresIn=result.expires_in,
+        expiresAt=result.expires_at,
         mustChangePassword=result.must_change_password,
         user=_to_user_summary(result.user),
         company=CompanySummary(
@@ -84,6 +88,8 @@ def login(
     return LoginResponse(
         accessToken=result.access_token,
         tokenScope=result.token_scope,
+        expiresIn=result.expires_in,
+        expiresAt=result.expires_at,
         mustChangePassword=result.must_change_password,
         user=_to_user_summary(result.user),
     )
@@ -109,6 +115,40 @@ def change_password(
     )
     return ChangePasswordResponse(
         accessToken=result.access_token,
+        expiresIn=result.expires_in,
+        expiresAt=result.expires_at,
         mustChangePassword=result.must_change_password,
         user=_to_user_summary(result.user),
+    )
+
+
+@router.get(
+    "/token-status",
+    response_model=TokenStatusResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Check whether the current bearer token is valid or expired",
+)
+def get_token_status(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    auth_service: AuthService = Depends(get_auth_service),
+) -> TokenStatusResponse:
+    """Return token validity, expiration status, and remaining lifetime for auto-logout handling."""
+    token = (
+        credentials.credentials
+        if credentials is not None and credentials.scheme.lower() == "bearer"
+        else None
+    )
+    result = auth_service.check_token_status(token)
+    return TokenStatusResponse(
+        valid=result.valid,
+        expired=result.expired,
+        reason=result.reason,
+        tokenScope=result.token_scope,
+        mustChangePassword=result.must_change_password,
+        userId=result.user_id,
+        employeeId=result.employee_id,
+        companyId=result.company_id,
+        roles=result.roles,
+        expiresAt=result.expires_at,
+        remainingSeconds=result.remaining_seconds,
     )

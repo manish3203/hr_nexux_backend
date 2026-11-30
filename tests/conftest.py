@@ -62,7 +62,7 @@ def test_settings(test_db_url: str) -> Settings:
         DATABASE_URL=test_db_url,
         JWT_SECRET_KEY="integration-test-secret-key-at-least-32-chars",
         JWT_ALGORITHM="HS256",
-        ACCESS_TOKEN_EXPIRE_MINUTES=60,
+        ACCESS_TOKEN_EXPIRE_MINUTES=1440,
         PASSWORD_CHANGE_TOKEN_EXPIRE_MINUTES=15,
         BCRYPT_COST=10,
         MAX_FAILED_LOGIN_ATTEMPTS=5,

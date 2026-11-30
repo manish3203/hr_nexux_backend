@@ -49,7 +49,7 @@ POSTGRES_DB=hr_nexus_db
 
 JWT_SECRET_KEY=replace-with-a-strong-random-secret-key-min-32-chars
 JWT_ALGORITHM=HS256
-ACCESS_TOKEN_EXPIRE_MINUTES=60
+ACCESS_TOKEN_EXPIRE_MINUTES=1440
 PASSWORD_CHANGE_TOKEN_EXPIRE_MINUTES=15
 BCRYPT_COST=12
 MAX_FAILED_LOGIN_ATTEMPTS=5
@@ -125,7 +125,19 @@ curl -X POST http://127.0.0.1:8000/api/v1/auth/change-password \
   }'
 ```
 
-### 4. Create User (`POST /api/v1/users`) — `ADMIN` or `HR`
+### 4. Check Token Status (`GET /api/v1/auth/token-status`)
+```bash
+curl http://127.0.0.1:8000/api/v1/auth/token-status \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+```
+
+### 4. List Users (`GET /api/v1/users`) — `ADMIN` or `HR`
+```bash
+curl "http://127.0.0.1:8000/api/v1/users?limit=50&offset=0" \
+  -H "Authorization: Bearer <ADMIN_OR_HR_TOKEN>"
+```
+
+### 5. Create User (`POST /api/v1/users`) — `ADMIN` or `HR`
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/users \
   -H "Authorization: Bearer <ADMIN_OR_HR_TOKEN>" \
@@ -140,7 +152,28 @@ curl -X POST http://127.0.0.1:8000/api/v1/users \
   }'
 ```
 
-### 5. Assign Role (`POST /api/v1/users/{id}/roles`) — `ADMIN`
+### 6. Deactivate / Activate User (`PUT /api/v1/users/{id}/deactivate` & `/activate`) — `ADMIN`
+```bash
+curl -X PUT http://127.0.0.1:8000/api/v1/users/2/deactivate \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+
+curl -X PUT http://127.0.0.1:8000/api/v1/users/2/activate \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+```
+
+### 7. Reset User Password (`POST /api/v1/users/{id}/reset-password`) — `ADMIN` or `HR`
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/users/2/reset-password \
+  -H "Authorization: Bearer <ADMIN_OR_HR_TOKEN>"
+```
+
+### 8. List Roles (`GET /api/v1/roles`) — `ADMIN` or `HR`
+```bash
+curl http://127.0.0.1:8000/api/v1/roles \
+  -H "Authorization: Bearer <ADMIN_OR_HR_TOKEN>"
+```
+
+### 9. Assign Role (`POST /api/v1/users/{id}/roles`) — `ADMIN`
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/users/2/roles \
   -H "Authorization: Bearer <ADMIN_TOKEN>" \
@@ -148,13 +181,13 @@ curl -X POST http://127.0.0.1:8000/api/v1/users/2/roles \
   -d '{ "role": "HR" }'
 ```
 
-### 6. Remove Role (`DELETE /api/v1/users/{id}/roles/{roleId}`) — `ADMIN`
+### 10. Remove Role (`DELETE /api/v1/users/{id}/roles/{roleId}`) — `ADMIN`
 ```bash
 curl -X DELETE http://127.0.0.1:8000/api/v1/users/2/roles/2 \
   -H "Authorization: Bearer <ADMIN_TOKEN>"
 ```
 
-### 7. Current Profile (`GET /api/v1/me`)
+### 11. Current Profile (`GET /api/v1/me`)
 ```bash
 curl http://127.0.0.1:8000/api/v1/me \
   -H "Authorization: Bearer <ACCESS_TOKEN>"

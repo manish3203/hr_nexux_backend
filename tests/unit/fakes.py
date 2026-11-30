@@ -117,6 +117,25 @@ class FakeUserRepository:
             return None
         return user
 
+    def list_by_company(
+        self,
+        company_id: int,
+        *,
+        is_active: bool | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[tuple[User, Employee]], int]:
+        matched: list[tuple[User, Employee]] = []
+        for user in sorted(self._store.values(), key=lambda u: u.id):
+            emp = self._employees_store.get(user.employee_id)
+            if emp is None or emp.company_id != company_id:
+                continue
+            if is_active is not None and bool(user.is_active) is not is_active:
+                continue
+            matched.append((user, emp))
+        total = len(matched)
+        return matched[offset : offset + limit], total
+
     def create(
         self,
         *,
@@ -168,10 +187,16 @@ class FakeRoleRepository:
     def get_by_id(self, role_id: int) -> Role | None:
         return self._roles_store.get(role_id)
 
+    def list_all(self) -> list[Role]:
+        return sorted(self._roles_store.values(), key=lambda r: r.id)
+
     def get_user_roles(self, user_id: int) -> list[Role]:
         role_ids = [ur.role_id for ur in self._user_roles_store if ur.user_id == user_id]
         roles = [self._roles_store[rid] for rid in role_ids if rid in self._roles_store]
         return sorted(roles, key=lambda r: r.id)
+
+    def get_roles_for_users(self, user_ids: list[int]) -> dict[int, list[Role]]:
+        return {uid: self.get_user_roles(uid) for uid in user_ids}
 
     def has_user_role(self, user_id: int, role_id: int) -> bool:
         return any(
@@ -204,6 +229,24 @@ class FakeRoleRepository:
                 continue
             user = self._users_store.get(ur.user_id)
             if user is None:
+                continue
+            emp = self._employees_store.get(user.employee_id)
+            if emp is not None and emp.company_id == company_id:
+                user_ids.add(user.id)
+        return len(user_ids)
+
+    def count_active_company_users_with_role(
+        self, company_id: int, role_name: str
+    ) -> int:
+        role = self.get_by_name(role_name)
+        if role is None:
+            return 0
+        user_ids: set[int] = set()
+        for ur in self._user_roles_store:
+            if ur.role_id != role.id:
+                continue
+            user = self._users_store.get(ur.user_id)
+            if user is None or not user.is_active:
                 continue
             emp = self._employees_store.get(user.employee_id)
             if emp is not None and emp.company_id == company_id:

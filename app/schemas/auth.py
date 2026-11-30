@@ -1,5 +1,7 @@
 """Pydantic schemas for authentication endpoints."""
 
+from datetime import datetime
+
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
@@ -70,6 +72,8 @@ class RegisterCompanyResponse(BaseModel):
 
     accessToken: str
     tokenType: str = "bearer"
+    expiresIn: int
+    expiresAt: datetime
     mustChangePassword: bool = False
     user: UserSummary
     company: CompanySummary
@@ -81,6 +85,8 @@ class LoginResponse(BaseModel):
     accessToken: str
     tokenType: str = "bearer"
     tokenScope: str
+    expiresIn: int
+    expiresAt: datetime
     mustChangePassword: bool
     user: UserSummary
 
@@ -90,5 +96,23 @@ class ChangePasswordResponse(BaseModel):
 
     accessToken: str
     tokenType: str = "bearer"
+    expiresIn: int
+    expiresAt: datetime
     mustChangePassword: bool = False
     user: UserSummary
+
+
+class TokenStatusResponse(BaseModel):
+    """Response returned by GET /auth/token-status for client session handling."""
+
+    valid: bool
+    expired: bool
+    reason: str | None = None
+    tokenScope: str | None = None
+    mustChangePassword: bool | None = None
+    userId: int | None = None
+    employeeId: int | None = None
+    companyId: int | None = None
+    roles: list[str] = []
+    expiresAt: datetime | None = None
+    remainingSeconds: int = 0

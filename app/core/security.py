@@ -28,6 +28,18 @@ class TokenPayload:
     company_id: int
     roles: tuple[str, ...]
     token_type: str
+    expires_at: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class TokenInspection:
+    """Result of inspecting a JWT signature, claims, and expiration state."""
+
+    valid: bool
+    expired: bool
+    reason: str | None
+    payload: TokenPayload | None
+    expires_at: datetime | None
 
 
 def validate_password_policy(password: str) -> None:
@@ -145,25 +157,75 @@ def create_password_change_token(
     )
 
 
-def decode_token(token: str, *, secret_key: str, algorithm: str) -> TokenPayload:
-    """Decode and validate a JWT access or password-change token."""
-    try:
-        raw = jwt.decode(token, secret_key, algorithms=[algorithm])
-        user_id = int(raw["userId"])
-        employee_id = int(raw["employeeId"])
-        company_id = int(raw["companyId"])
-        roles = tuple(str(r) for r in raw["roles"])
-        token_type = str(raw["token_type"])
-    except (jwt.PyJWTError, KeyError, TypeError, ValueError) as exc:
-        raise InvalidTokenError() from exc
-
+def _parse_payload(raw: dict) -> TokenPayload:
+    user_id = int(raw["userId"])
+    employee_id = int(raw["employeeId"])
+    company_id = int(raw["companyId"])
+    roles = tuple(str(r) for r in raw["roles"])
+    token_type = str(raw["token_type"])
+    exp = int(raw["exp"])
     if token_type not in (TOKEN_TYPE_ACCESS, TOKEN_TYPE_PASSWORD_CHANGE):
-        raise InvalidTokenError()
-
+        raise ValueError("Unsupported token_type")
     return TokenPayload(
         user_id=user_id,
         employee_id=employee_id,
         company_id=company_id,
         roles=roles,
         token_type=token_type,
+        expires_at=exp,
     )
+
+
+def decode_token(token: str, *, secret_key: str, algorithm: str) -> TokenPayload:
+    """Decode and validate a JWT access or password-change token."""
+    try:
+        raw = jwt.decode(token, secret_key, algorithms=[algorithm])
+        return _parse_payload(raw)
+    except (jwt.PyJWTError, KeyError, TypeError, ValueError) as exc:
+        raise InvalidTokenError() from exc
+
+
+def inspect_token(token: str, *, secret_key: str, algorithm: str) -> TokenInspection:
+    """Inspect a JWT without raising on expiration, verifying signature first."""
+    try:
+        raw = jwt.decode(token, secret_key, algorithms=[algorithm])
+        payload = _parse_payload(raw)
+        return TokenInspection(
+            valid=True,
+            expired=False,
+            reason=None,
+            payload=payload,
+            expires_at=datetime.fromtimestamp(payload.expires_at, tz=UTC),
+        )
+    except jwt.ExpiredSignatureError:
+        try:
+            raw = jwt.decode(
+                token,
+                secret_key,
+                algorithms=[algorithm],
+                options={"verify_exp": False},
+            )
+            payload = _parse_payload(raw)
+            return TokenInspection(
+                valid=False,
+                expired=True,
+                reason="TOKEN_EXPIRED",
+                payload=payload,
+                expires_at=datetime.fromtimestamp(payload.expires_at, tz=UTC),
+            )
+        except (jwt.PyJWTError, KeyError, TypeError, ValueError):
+            return TokenInspection(
+                valid=False,
+                expired=False,
+                reason="INVALID_TOKEN",
+                payload=None,
+                expires_at=None,
+            )
+    except (jwt.PyJWTError, KeyError, TypeError, ValueError):
+        return TokenInspection(
+            valid=False,
+            expired=False,
+            reason="INVALID_TOKEN",
+            payload=None,
+            expires_at=None,
+        )
