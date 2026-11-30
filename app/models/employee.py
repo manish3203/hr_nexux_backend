@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM model for the employees table."""
+"""SQLAlchemy ORM models for employees, employee_addresses, and employee_documents."""
 
 from datetime import date, datetime
 from typing import TYPE_CHECKING
@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     func,
 )
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
 
 
 class Employee(Base):
-    """ORM model for employees (scoped to Auth module requirements)."""
+    """ORM model for the employees table."""
 
     __tablename__ = "employees"
     __table_args__ = (
@@ -39,7 +40,7 @@ class Employee(Base):
     )
     company_id: Mapped[int] = mapped_column(
         BigInteger,
-        ForeignKey("companies.id"),
+        ForeignKey("companies.id", name="fk_employees_company"),
         nullable=False,
     )
     employee_code: Mapped[str | None] = mapped_column(String(30), nullable=True)
@@ -47,7 +48,26 @@ class Employee(Base):
     last_name: Mapped[str] = mapped_column(String(100), nullable=False)
     email: Mapped[str | None] = mapped_column(String(150), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    gender: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
     joining_date: Mapped[date] = mapped_column(Date, nullable=False)
+    department_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("departments.id", name="fk_employees_department"),
+        nullable=True,
+    )
+    designation_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("designations.id", name="fk_employees_designation"),
+        nullable=True,
+    )
+    reporting_manager_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("employees.id", name="fk_employees_manager"),
+        nullable=True,
+    )
+    employment_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    employment_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime,
         server_default=func.current_timestamp(),
@@ -62,3 +82,54 @@ class Employee(Base):
 
     company: Mapped["Company"] = relationship(back_populates="employees")
     user: Mapped["User | None"] = relationship(back_populates="employee")
+
+
+class EmployeeAddress(Base):
+    """ORM model for the employee_addresses table."""
+
+    __tablename__ = "employee_addresses"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+        nullable=False,
+    )
+    employee_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("employees.id", name="fk_emp_addresses_employee"),
+        nullable=False,
+    )
+    address_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    address_line1: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    address_line2: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    state: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    country: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    postal_code: Mapped[str | None] = mapped_column(String(15), nullable=True)
+
+
+class EmployeeDocument(Base):
+    """ORM model for the employee_documents table."""
+
+    __tablename__ = "employee_documents"
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+        nullable=False,
+    )
+    employee_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("employees.id", name="fk_emp_documents_employee"),
+        nullable=False,
+    )
+    document_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    document_name: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    file_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    uploaded_at: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        server_default=func.current_timestamp(),
+        nullable=True,
+    )
