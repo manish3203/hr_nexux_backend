@@ -7,7 +7,7 @@ from typing import Protocol
 from app.models.auth import Role, User, UserRole
 from app.models.company import Company
 from app.models.employee import Employee
-from app.models.organization import Department
+from app.models.organization import Department, Designation
 
 
 class CompanyRepositoryProtocol(Protocol):
@@ -31,6 +31,9 @@ class EmployeeRepositoryProtocol(Protocol):
     ) -> list[Employee]: ...
     def count_active_by_department(
         self, department_id: int, company_id: int
+    ) -> int: ...
+    def count_active_by_designation(
+        self, designation_id: int, company_id: int
     ) -> int: ...
     def create(
         self,
@@ -116,11 +119,42 @@ class DepartmentRepositoryProtocol(Protocol):
     def save(self, department: Department) -> Department: ...
 
 
+class DesignationRepositoryProtocol(Protocol):
+    """Data-access contract for designations."""
+
+    def get_by_id_and_company(
+        self, designation_id: int, company_id: int
+    ) -> Designation | None: ...
+    def get_by_company_and_title(
+        self, company_id: int, title: str
+    ) -> Designation | None: ...
+    def list_by_company(
+        self,
+        company_id: int,
+        *,
+        search: str | None = None,
+        level: str | None = None,
+        is_active: bool | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[Designation], int]: ...
+    def create(
+        self,
+        *,
+        company_id: int,
+        title: str,
+        description: str | None = None,
+        level: str | None = None,
+    ) -> Designation: ...
+    def save(self, designation: Designation) -> Designation: ...
+
+
 class UnitOfWorkProtocol(Protocol):
     """Transaction boundary coordinating repository operations."""
 
     companies: CompanyRepositoryProtocol
     departments: DepartmentRepositoryProtocol
+    designations: DesignationRepositoryProtocol
     employees: EmployeeRepositoryProtocol
     users: UserRepositoryProtocol
     roles: RoleRepositoryProtocol

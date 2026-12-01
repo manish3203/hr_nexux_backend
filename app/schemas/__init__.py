@@ -22,6 +22,13 @@ from app.schemas.department import (
     DepartmentResponse,
     UpdateDepartmentRequest,
 )
+from app.schemas.designation import (
+    CreateDesignationRequest,
+    DesignationDeleteResponse,
+    DesignationListResponse,
+    DesignationResponse,
+    UpdateDesignationRequest,
+)
 from app.schemas.health import DatabaseHealthResponse, HealthResponse
 from app.schemas.user import (
     AssignRoleRequest,
@@ -44,6 +51,7 @@ __all__ = [
     "CompanyDetailsResponse",
     "CompanySummary",
     "CreateDepartmentRequest",
+    "CreateDesignationRequest",
     "CreateUserRequest",
     "CreateUserResponse",
     "DatabaseHealthResponse",
@@ -51,6 +59,9 @@ __all__ = [
     "DepartmentEmployeesResponse",
     "DepartmentListResponse",
     "DepartmentResponse",
+    "DesignationDeleteResponse",
+    "DesignationListResponse",
+    "DesignationResponse",
     "EmployeeSummary",
     "ErrorResponse",
     "HealthResponse",
@@ -65,6 +76,7 @@ __all__ = [
     "TokenStatusResponse",
     "UpdateCompanyRequest",
     "UpdateDepartmentRequest",
+    "UpdateDesignationRequest",
     "UserListItem",
     "UserListResponse",
     "UserRolesResponse",

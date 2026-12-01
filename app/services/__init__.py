@@ -18,6 +18,11 @@ from app.services.department_service import (
     DepartmentListResult,
     DepartmentService,
 )
+from app.services.designation_service import (
+    DesignationDTO,
+    DesignationListResult,
+    DesignationService,
+)
 from app.services.user_service import (
     CreatedUserResult,
     CreateUserCommand,
@@ -42,6 +47,9 @@ __all__ = [
     "DepartmentDTO",
     "DepartmentListResult",
     "DepartmentService",
+    "DesignationDTO",
+    "DesignationListResult",
+    "DesignationService",
     "EmployeeDTO",
     "MeResult",
     "RegisterCompanyCommand",

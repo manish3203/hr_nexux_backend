@@ -91,6 +91,7 @@ def db_session(test_engine) -> Generator[Session, None, None]:
                 "users",
                 "employees",
                 "departments",
+                "designations",
                 "companies",
             ):
                 conn.execute(text(f"DELETE FROM {table}"))

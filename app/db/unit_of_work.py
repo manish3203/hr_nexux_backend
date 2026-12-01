@@ -15,6 +15,7 @@ from app.core.errors import (
 )
 from app.repositories.company_repository import CompanyRepository
 from app.repositories.department_repository import DepartmentRepository
+from app.repositories.designation_repository import DesignationRepository
 from app.repositories.employee_repository import EmployeeRepository
 from app.repositories.role_repository import RoleRepository
 from app.repositories.user_repository import UserRepository
@@ -27,6 +28,7 @@ class SqlAlchemyUnitOfWork:
         self._session = session
         self.companies = CompanyRepository(session)
         self.departments = DepartmentRepository(session)
+        self.designations = DesignationRepository(session)
         self.employees = EmployeeRepository(session)
         self.users = UserRepository(session)
         self.roles = RoleRepository(session)

@@ -160,6 +160,22 @@ class DepartmentHasEmployeesError(DomainError):
     status_code = 400
 
 
+class DuplicateDesignationError(DomainError):
+    """Raised when a designation title already exists within the company."""
+
+    code = "DUPLICATE_DESIGNATION"
+    message = "Designation with this title already exists in the company"
+    status_code = 409
+
+
+class DesignationInUseError(DomainError):
+    """Raised when attempting to delete a designation still assigned to active employees."""
+
+    code = "DESIGNATION_IN_USE"
+    message = "Cannot delete designation while active employees are assigned"
+    status_code = 400
+
+
 class RoleAlreadyAssignedError(DomainError):
     """Raised when attempting to assign a role the user already holds."""
 

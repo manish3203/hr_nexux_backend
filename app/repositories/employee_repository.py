@@ -63,17 +63,17 @@ class EmployeeRepository:
             ).all()
         )
 
-    def count_active_by_department(
-        self, department_id: int, company_id: int
+    def _count_active_by_column(
+        self, column, target_id: int, company_id: int
     ) -> int:
-        """Count active employees currently assigned to a department."""
+        """Count active employees matching a given foreign-key column within a company."""
         inactive_statuses = ("INACTIVE", "TERMINATED", "RESIGNED")
         stmt = (
             select(func.count(Employee.id))
             .outerjoin(User, User.employee_id == Employee.id)
             .where(
                 Employee.company_id == company_id,
-                Employee.department_id == department_id,
+                column == target_id,
                 or_(
                     Employee.employment_status.is_(None),
                     func.upper(Employee.employment_status).notin_(inactive_statuses),
@@ -82,6 +82,22 @@ class EmployeeRepository:
             )
         )
         return int(self._session.scalar(stmt) or 0)
+
+    def count_active_by_department(
+        self, department_id: int, company_id: int
+    ) -> int:
+        """Count active employees currently assigned to a department."""
+        return self._count_active_by_column(
+            Employee.department_id, department_id, company_id
+        )
+
+    def count_active_by_designation(
+        self, designation_id: int, company_id: int
+    ) -> int:
+        """Count active employees currently assigned to a designation."""
+        return self._count_active_by_column(
+            Employee.designation_id, designation_id, company_id
+        )
 
     def create(
         self,
