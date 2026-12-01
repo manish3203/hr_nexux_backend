@@ -1,158 +1,235 @@
-# HR Nexus Backend — Learning Guide
+# HR Nexus Backend — Developer Code & Architecture Guide
 
-This guide breaks down every backend engineering concept, pattern, and file used to build **hr-nexus-backend**. Use it as a study roadmap while reading the codebase.
+This document explains **what happens inside the project**, **why each piece of code is written this way**, and **what problem each design choice prevents**—using your actual files in `hr-nexus-backend`.
 
 ---
 
-## 1. Layered Architecture (Dependencies Point Inward)
+## 1. End-to-End Request Lifecycle (What Actually Happens)
 
-Every feature in this project is split into **4 strict layers**, each with a single responsibility:
+When a client sends `POST /api/v1/departments` with a Bearer token, here is the exact chain that runs:
 
 ```text
-API Layer (app/api/)           ── HTTP routes, status codes, Pydantic schemas
-    │
-    ▼
-Service Layer (app/services/)  ── Business rules, validations, transaction boundaries
-    │
-    ▼
-Repository Layer (app/repositories/) ── Parameterized SQL queries only
-    │
-    ▼
-Core & Models (app/core/, app/models/) ── Config, security, errors, ORM tables
+HTTP Request (POST /api/v1/departments)
+  │
+  ▼ 1. Middleware (app/main.py -> request_logging_middleware)
+  │    Creates/reads X-Request-ID, starts timer, sets request_id_ctx
+  │
+  ▼ 2. FastAPI Body Validation (app/schemas/department.py -> CreateDepartmentRequest)
+  │    Checks types & extra fields. Invalid? -> validation_error_handler -> 422 JSON
+  │
+  ▼ 3. Auth & Role Guard (app/core/guards.py -> require_roles("ADMIN", "HR"))
+  │    Reads Bearer token -> decodes JWT -> checks token_type != "password_change"
+  │    Checks if "ADMIN" or "HR" is in principal.roles -> else 403 FORBIDDEN
+  │
+  ▼ 4. Dependency Injection (app/api/dependencies.py)
+  │    get_db() opens SQLAlchemy Session -> get_uow() wraps it -> get_department_service()
+  │
+  ▼ 5. Endpoint Handler (app/api/v1/endpoints/departments.py -> create_department)
+  │    Extracts company_id from principal (JWT), passes inputs to DepartmentService
+  │
+  ▼ 6. Service Layer (app/services/department_service.py -> create_department)
+  │    Applies business rules (trim name, check duplicate, start transaction)
+  │
+  ▼ 7. Repository & DB (app/repositories/department_repository.py + app/db/unit_of_work.py)
+  │    Runs parameterized SQL -> commits transaction (or rolls back on error)
+  │
+  ▼ 8. Response / Error Handler (app/main.py)
+       Returns clean Pydantic schema (or central JSON error) + logs duration & X-Request-ID
 ```
 
-### Why this matters
-- **API routes** (`app/api/v1/endpoints/*.py`) never write SQL queries or business logic—they only parse HTTP inputs, call an injected service, and return a response schema.
-- **Services** (`app/services/*.py`) know **nothing about HTTP** (`Request`, `Response`, `status`, `HTTPException` never appear inside `app/services/`). That means you can reuse services in background jobs, CLI scripts, or unit tests without FastAPI.
-- **Repositories** (`app/repositories/*.py`) contain **zero business rules**—only database reads/writes.
+---
 
-**Study files:**
-- `app/api/v1/endpoints/departments.py` → `app/services/department_service.py` → `app/repositories/department_repository.py` → `app/models/organization.py`
+## 2. Why We Split Code Into 4 Layers (Instead of Putting Everything in Routes)
+
+### What beginners usually write (and what breaks)
+Putting SQL queries, password hashing, permission checks, and HTTP responses inside one route function:
+- You cannot test business rules without starting FastAPI and a real database.
+- The same duplicate-email or tenant check gets copy-pasted across 5 routes and drifts out of sync.
+- Changing from one database or adding a background job means rewriting HTTP handlers.
+
+### Why our code is split like this
+1. **API Layer (`app/api/v1/endpoints/*.py`)** — *Only HTTP*:
+   - Knows URLs, HTTP status codes (`201`, `200`), query params, and request/response schemas.
+   - Contains **no SQL** (`select`, `Session`) and **no business rules**.
+2. **Service Layer (`app/services/*.py`)** — *Only Business Rules*:
+   - Knows company registration, login lockout, password policy, last-admin protection, and soft-delete guards.
+   - Knows **nothing about HTTP** (you will never see `FastAPI`, `Request`, or `status.HTTP_*` inside `app/services/`).
+3. **Repository Layer (`app/repositories/*.py`)** — *Only Database Access*:
+   - Runs parameterized SQLAlchemy `select` / `add` / `delete` queries.
+   - Contains **no business decisions** (a repository never decides whether a role can be removed; the service decides).
+4. **Core & Models (`app/core/`, `app/models/`)** — *Shared Foundation*:
+   - Config, JWT/bcrypt security, domain error classes, logging, guards, and SQLAlchemy table definitions.
 
 ---
 
-## 2. Dependency Injection & Protocol Interfaces
+## 3. Why Dependency Injection + `Protocol` + `UnitOfWork` Exist
 
-Instead of creating database sessions or repositories inside endpoints/services, everything is **injected from the outside**:
+### Look at `app/api/dependencies.py` and `app/repositories/interfaces.py`
+`AuthService` does **not** import `SqlAlchemyUnitOfWork` directly. Instead, its constructor asks for `uow: UnitOfWorkProtocol`:
 
-- `app/repositories/interfaces.py` defines Python `Protocol` contracts (`CompanyRepositoryProtocol`, `DepartmentRepositoryProtocol`, `UserRepositoryProtocol`, `UnitOfWorkProtocol`).
-- `app/api/dependencies.py` wires FastAPI `Depends(...)` providers (`get_db` → `get_uow` → `get_auth_service` / `get_user_service` / `get_company_service` / `get_department_service` / `get_designation_service`).
+```python
+class AuthService:
+    def __init__(self, uow: UnitOfWorkProtocol, settings: Settings) -> None:
+        self._uow = uow
+        self._settings = settings
+```
 
-### Why this matters
-In **unit tests** (`tests/unit/`), we pass `FakeUnitOfWork` (in-memory Python dicts) instead of PostgreSQL, so business-logic tests run in milliseconds with zero database setup.
+- **In production (FastAPI):** `app/api/dependencies.py` passes `SqlAlchemyUnitOfWork(db)` (real PostgreSQL).
+- **In unit tests (`tests/unit/`):** tests pass `FakeUnitOfWork()` (plain Python dictionaries in memory).
 
-**Study files:** `app/repositories/interfaces.py`, `app/api/dependencies.py`, `tests/unit/fakes.py`
+### Why `UnitOfWork` (`with self._uow:`) is critical for multi-table operations
+Look at `AuthService.register_company` (`app/services/auth_service.py`): it inserts into **4 tables** in one flow:
+1. `companies`
+2. `employees`
+3. `users`
+4. `user_roles` (`ADMIN` + `EMPLOYEE`)
 
----
+**What happens if step 4 fails without `UnitOfWork`?**  
+Steps 1–3 stay saved in PostgreSQL, leaving an orphan company and employee with no login roles.
 
-## 3. Unit of Work & Atomic Transactions
-
-Operations that touch multiple tables (for example, `POST /auth/register-company` creates a `Company` → `Employee` → `User` → `2 UserRole` rows) must succeed **all together or fail all together**.
-
-- `app/db/unit_of_work.py` implements `SqlAlchemyUnitOfWork` as a context manager (`with self._uow:`).
-- If the `with` block exits normally, `commit()` runs.
-- If **any** exception is raised mid-way, `rollback()` runs automatically and nothing is left half-written in PostgreSQL.
-- Database unique-constraint `IntegrityError`s are translated cleanly into domain errors (`_map_integrity_error`).
-
-**Study files:** `app/db/unit_of_work.py`, `app/services/auth_service.py` (`register_company`)
-
----
-
-## 4. Database Design, SQLAlchemy 2 ORM & Alembic Migrations
-
-- **ORM Models (`app/models/`)**: Typed SQLAlchemy 2 `Mapped[...]` + `mapped_column(...)` definitions covering all 8 HRMS modules (`30` tables).
-- **Versioned Migrations (`alembic/versions/`)**:
-  - `0001_create_auth_tables.py` — Core auth tables (`companies`, `employees`, `roles`, `users`, `user_roles`).
-  - `0002_seed_roles.py` — Idempotent role seeding (`ADMIN`, `HR`, `MANAGER`, `EMPLOYEE` via `ON CONFLICT DO NOTHING`).
-  - `0003_add_remaining_hrms_tables.py` — Extends `employees` and creates the remaining `25` tables.
-- **Cross-DB PK Trick**: `BigInteger().with_variant(Integer, "sqlite")` generates `BIGSERIAL` on PostgreSQL while still allowing Alembic migrations to run on SQLite in CI/local tests.
-
-### Key lesson
-Never edit tables manually in pgAdmin or use `create_all()` in production—always create a versioned Alembic migration so every environment stays identical.
-
-**Study files:** `alembic/env.py`, `alembic/versions/*.py`, `app/models/*.py`
+**How `SqlAlchemyUnitOfWork` (`app/db/unit_of_work.py`) solves this:**
+- Everything inside `with self._uow:` shares one database transaction.
+- Only `flush()` runs during `create()` (so PostgreSQL generates `id` for the next step without committing yet).
+- When the `with` block exits cleanly, `__exit__` calls `commit()`.
+- If **any** exception happens inside the `with` block, `__exit__` calls `rollback()`, wiping all 4 inserts cleanly.
+- If PostgreSQL raises a race-condition `IntegrityError`, `_map_integrity_error` translates constraint names (like `uq_companies_email` or `uq_departments_company_name`) into domain errors (`409`).
 
 ---
 
-## 5. Environment Configuration & Fail-Fast Startup
+## 4. Why Models (`app/models/`) and Schemas (`app/schemas/`) Are Separate
 
-- `app/core/config.py` uses `pydantic-settings` (`BaseSettings`) to load `.env` and validate every critical setting at startup:
-  - `JWT_SECRET_KEY` (`min_length=32`, no insecure hardcoded fallback)
-  - `ACCESS_TOKEN_EXPIRE_MINUTES` (`1440` = 24 hours)
-  - `BCRYPT_COST` (`>= 10`)
-  - `MAX_FAILED_LOGIN_ATTEMPTS` (`5`) & `LOCKOUT_DURATION_MINUTES` (`15`)
-  - `@model_validator` verifies either `DATABASE_URL` or all `POSTGRES_*` fields exist.
-- If a required variable is missing or invalid, the app **fails fast on boot** instead of crashing later in production.
+- **`app/models/`** represents **database tables**. `User` has `password_hash`, `failed_login_attempts`, and `locked_until`.
+- **`app/schemas/`** represents **API input/output contracts**. `UserSummary` only has safe fields (`id`, `employeeId`, `companyId`, `username`, `email`, `isActive`, `mustChangePassword`, `roles`).
 
-**Study files:** `app/core/config.py`, `.env.example`
-
----
-
-## 6. Authentication, Password Security & Account Lockout
-
-1. **Password Hashing (`bcrypt`)**: Passwords are salted and hashed with `bcrypt.hashpw(..., bcrypt.gensalt(rounds=cost))`. Plaintext passwords and temporary passwords are never stored or logged.
-2. **Password Policy**: Minimum 8 characters containing both letters and digits (`validate_password_policy`).
-3. **Temporary Passwords**: `secrets.choice` + `secrets.SystemRandom().shuffle` generates cryptographically random 12-character temporary passwords returned **once** at creation/reset, with `must_change_password = True`.
-4. **Account Lockout**:
-   - Unknown email and wrong password return the exact same generic error (`401 INVALID_CREDENTIALS`) to prevent email enumeration.
-   - 5 consecutive failed logins lock the account for 15 minutes (`423 ACCOUNT_LOCKED`).
-   - Successful login (or lock expiry) resets `failed_login_attempts = 0` and records `last_login_at`.
-5. **Dual JWT Scopes & Expiry**:
-   - Normal **`access`** token (`24` hours / `1440` min) carries `{ userId, employeeId, companyId, roles, token_type: "access", iat, exp }`.
-   - Restricted **`password_change`** token (`15` min) is issued when `must_change_password = True` and is accepted **only** by `POST /auth/change-password`. Every other endpoint rejects it with `403 PASSWORD_CHANGE_REQUIRED`.
-   - `GET /auth/token-status` verifies signature + expiration + DB `is_active` state so clients can trigger automatic login/logout cleanly.
-
-**Study files:** `app/core/security.py`, `app/services/auth_service.py`
+**Why never return ORM models directly from FastAPI?**
+1. Returning an ORM `User` could accidentally leak `password_hash` or `failed_login_attempts` in JSON.
+2. Changing a database column name later would silently break frontend apps.
+3. Input schemas let us block dangerous fields:
+   - `RegisterCompanyRequest` sets `extra="forbid"`, so if an attacker sends `"role": "ADMIN"` in signup JSON, Pydantic immediately rejects it (`422`).
+   - `CreateUserRequest` intentionally omits `companyId` (`extra="ignore"`), so `company_id` always comes from the verified JWT—never from user input.
 
 ---
 
-## 7. Role-Based Access Control (RBAC) & Reusable Guards
+## 5. Why Database Changes Use Alembic Migrations (Not `create_all()`)
 
-- **Default Role Rule**: Every user automatically has `EMPLOYEE` (cannot be removed). Public signup (`POST /auth/register-company`) forbids a `role` field (`extra="forbid"`) and grants `ADMIN` + `EMPLOYEE`.
-- **Reusable Guard (`require_roles`)**: Endpoints declare `Depends(require_roles("ADMIN", "HR"))` or `Depends(require_roles("ADMIN"))`. Adding a new role in the future requires zero changes to guard logic.
-- **Safety Protections**:
-  - Last `ADMIN` of a company cannot lose `ADMIN` (`400 FORBIDDEN_ROLE_CHANGE`) and cannot be deactivated (`400 FORBIDDEN_USER_ACTION`).
-  - An `ADMIN` cannot deactivate themselves.
-  - `HR` cannot reset an `ADMIN`'s password (prevents privilege escalation).
+Look at `alembic/versions/`:
+1. `0001_create_auth_tables.py` — creates `companies`, `employees`, `roles`, `users`, `user_roles`.
+2. `0002_seed_roles.py` — inserts `ADMIN`, `HR`, `MANAGER`, `EMPLOYEE` idempotently (`ON CONFLICT (name) DO NOTHING`).
+3. `0003_add_remaining_hrms_tables.py` — alters `employees` to add HR columns and creates the remaining `25` tables.
 
-**Study files:** `app/core/guards.py`, `app/services/user_service.py`
+**Why not just run `Base.metadata.create_all()`?**
+- `create_all()` **only creates missing tables**; it cannot add columns (`ALTER TABLE`), add constraints, or seed data on an existing database.
+- Alembic tracks the exact applied version in `alembic_version`, works step-by-step (`upgrade` and `downgrade`), and runs the exact same migrations in local dev, CI tests, and production.
 
----
-
-## 8. Multi-Tenant Isolation (`company_id` from JWT)
-
-- In a multi-company SaaS HRMS, **Company A must never read or modify Company B's data**.
-- `company_id` is **always** read from `principal.company_id` inside the signed JWT—never trusted from the request body (`CreateUserRequest` ignores any `companyId` field).
-- Every repository query filters by `company_id` (`get_by_id_and_company`, `list_by_company`), returning `404 NOT_FOUND` if an ID belongs to another company (preventing cross-tenant ID enumeration).
-
-**Study files:** `app/repositories/user_repository.py`, `app/repositories/department_repository.py`, `app/repositories/designation_repository.py`
+**Why you see `BigInteger().with_variant(Integer, "sqlite")` on primary keys:**
+- PostgreSQL auto-increments `BIGINT` (`BIGSERIAL`).
+- SQLite only auto-increments `INTEGER PRIMARY KEY`.
+- `.with_variant(Integer, "sqlite")` keeps `BIGINT` in PostgreSQL while letting integration tests run Alembic migrations on an isolated SQLite database with zero extra config.
 
 ---
 
-## 9. DTO Separation, Central Error Envelope & Structured Logging
+## 6. Why Config Fails Fast at Startup (`app/core/config.py`)
 
-- **Separate Schemas (`app/schemas/`)**: Database ORM objects are converted to safe Pydantic response models (`UserSummary`, `CompanyDetailsResponse`, etc.). Sensitive fields like `password_hash`, `failed_login_attempts`, and `locked_until` are **never** exposed.
-- **Central Error Handling (`app/core/errors.py`, `app/main.py`)**: Services raise typed `DomainError` subclasses (`DuplicateEmailError`, `AccountLockedError`, `DepartmentHasEmployeesError`, etc.) and one central handler maps every error (including `422` validation and `500` errors) to one consistent JSON format:
-  ```json
-  { "success": false, "code": "ERROR_CODE", "message": "..." }
-  ```
-- **Structured Logging (`app/core/logging.py`)**: Middleware attaches a unique `X-Request-ID` to every request via `ContextVar` and emits JSON logs with `timestamp`, `level`, `request_id`, method, path, status, and duration—never logging credentials.
+In `Settings(BaseSettings)`:
+- `JWT_SECRET_KEY: str = Field(..., min_length=32)` has **no default value**.
+- `ACCESS_TOKEN_EXPIRE_MINUTES`, `MAX_FAILED_LOGIN_ATTEMPTS`, `LOCKOUT_DURATION_MINUTES`, and database credentials are all required and validated at startup.
 
----
-
-## 10. Soft Deletes & Referential Integrity
-
-- Deleting `companies` is disabled (`405 Method Not Allowed`).
-- `DELETE /departments/{id}` and `DELETE /designations/{id}` perform **soft deletes** (`is_active = False`) so historical employee/payroll records stay intact, and block deletion (`400 DEPARTMENT_HAS_EMPLOYEES` / `400 DESIGNATION_IN_USE`) if active employees are still assigned.
+**Why?** If a server boots with a missing or weak secret key (like `"secret"`), it is far safer to crash immediately at startup (`ValidationError`) than to run in production issuing forgeable tokens.
 
 ---
 
-## 11. Testing Strategy (Unit + Integration)
+## 7. Why Security & Auth Work This Way (`app/core/security.py`, `auth_service.py`)
 
-1. **Unit Tests (`tests/unit/`)**: Fast tests using `FakeUnitOfWork` (no DB), testing password rules, lockout timing with injected `now`, rollback on errors, RBAC rules, soft-delete guards, and config fail-fast behavior.
-2. **Integration Tests (`tests/integration/`)**: Real FastAPI `TestClient` wired to an isolated test database migrated via Alembic (`tests/conftest.py`), verifying HTTP status codes, JSON envelopes, JWT enforcement, DB constraints, and tenant isolation across all endpoints.
+### A. Password Hashing (`bcrypt` cost 12)
+- Plaintext passwords are never stored.
+- `bcrypt` adds a unique random salt per password and runs deliberately slow key stretching (`rounds=12`), making brute-force cracking of a leaked database impractical.
 
-**Run all tests with coverage:**
+### B. Same Generic Error on Login
+- Both `"unknown email"` and `"wrong password"` raise `InvalidCredentialsError("Invalid email or password")` (`401`).
+- **Why?** If an API says `"Email not found"` vs `"Wrong password"`, attackers can probe which emails exist in your system.
+
+### C. Account Lockout (`failed_login_attempts` + `locked_until`)
+- Each wrong password increments `failed_login_attempts`.
+- On the 5th failure, `locked_until` is set to `now + 15 minutes` and saved **before** raising `AccountLockedError` (`423`).
+- Notice how `login(..., now=...)` accepts an optional timestamp parameter: in production it defaults to `datetime.now(UTC)`, and in unit tests we pass `t0 + timedelta(minutes=16)` to test lock expiry instantly without `time.sleep(900)`.
+
+### D. Two Token Types (`access` vs `password_change`)
+When an admin/HR creates a user (`POST /users`) or resets their password (`POST /users/{id}/reset-password`):
+- A random 12-character temporary password is generated via `secrets` (cryptographically secure, unlike `random`).
+- `must_change_password` is set to `True`.
+- When that user logs in, `AuthService.login` issues a **restricted token** (`token_type: "password_change"`, 15 min expiry).
+- Look at `app/core/guards.py`:
+  - Normal routes use `Depends(get_current_principal)` → rejects `token_type == "password_change"` with `403 PASSWORD_CHANGE_REQUIRED`.
+  - Only `POST /auth/change-password` uses `Depends(get_password_change_principal)` → accepts the restricted token, updates the password, clears `must_change_password = False`, and returns a full 24-hour `access` token.
+
+### E. Token Expiry (`1440` min = 24h) & `/auth/token-status`
+- Every JWT embeds `"iat"` (issued at) and `"exp"` (expiration timestamp).
+- `GET /api/v1/auth/token-status` calls `inspect_token(...)`:
+  1. Verifies the JWT signature first (tampered tokens always return `reason: "INVALID_TOKEN"`, never `TOKEN_EXPIRED`).
+  2. Checks expiration (`expired: true`, `reason: "TOKEN_EXPIRED"`).
+  3. Checks PostgreSQL `user.is_active` (if an admin deactivated the user via `PUT /users/{id}/deactivate`, `token-status` returns `valid: false, reason: "ACCOUNT_INACTIVE"` so the frontend logs them out immediately).
+
+---
+
+## 8. Multi-Tenant Isolation & RBAC Guards
+
+### Why `company_id` always comes from the JWT
+Every endpoint reads `principal.company_id` (signed inside the JWT). Every repository query filters by `company_id`:
+- `UserRepository.get_by_id_and_company(user_id, company_id)` joins `employees` and checks `Employee.company_id == company_id`.
+- `DepartmentRepository.get_by_id_and_company(department_id, company_id)` checks `Department.company_id == company_id`.
+- If Company A requests Company B's `user_id` or `department_id`, the database returns `None` → API returns `404 NOT_FOUND` (so Company A cannot even confirm whether that ID exists in Company B).
+
+### Why `require_roles` is a reusable factory (`app/core/guards.py`)
+```python
+def require_roles(*allowed_roles: str):
+    allowed_set = set(allowed_roles)
+    def _role_guard(principal: TokenPayload = Depends(get_current_principal)) -> TokenPayload:
+        if not allowed_set.intersection(principal.roles):
+            raise InsufficientPermissionsError()
+        return principal
+    return _role_guard
+```
+Endpoints simply attach `Depends(require_roles("ADMIN", "HR"))`. If you add a new role like `"PAYROLL_ADMIN"` later, you only pass it into `require_roles(...)` without rewriting auth logic.
+
+### Why specific safety rules exist in `UserService`, `DepartmentService`, and `DesignationService`
+- **Every user always keeps `EMPLOYEE`** and **the last `ADMIN` cannot lose `ADMIN` or be deactivated**: prevents a company from locking itself out with zero administrators.
+- **`ADMIN` cannot self-deactivate**: prevents accidental self-lockout.
+- **`HR` cannot reset an `ADMIN`'s password**: prevents privilege escalation (otherwise `HR` could reset an `ADMIN`'s password and log in as `ADMIN`).
+- **Soft delete + active-employee guard on Departments & Designations**: `DELETE /departments/{id}` and `DELETE /designations/{id}` flip `is_active = False` instead of deleting rows (preserving employee/payroll history), and block soft-deletion (`400 DEPARTMENT_HAS_EMPLOYEES` / `400 DESIGNATION_IN_USE`) while active employees are still assigned.
+
+---
+
+## 9. Central Error Format & `X-Request-ID` Logging
+
+### Uniform Errors (`app/core/errors.py` + `app/main.py`)
+Instead of returning `HTTPException(detail=...)` in 20 different shapes, services raise semantic `DomainError` subclasses (`DuplicateEmailError`, `AccountLockedError`, etc.) and `app/main.py` catches:
+- `DomainError`
+- `RequestValidationError` (`422`)
+- `StarletteHTTPException` (`404`, `405`, etc.)
+- Unexpected `Exception` (`500`, only returning safe generic text without leaking stack traces)
+
+Every error returns one predictable shape:
+```json
+{
+  "success": false,
+  "code": "ERROR_CODE",
+  "message": "Human-readable explanation"
+}
+```
+
+### Request ID Tracing (`app/core/logging.py`)
+`request_logging_middleware` generates a UUID (or reuses incoming `X-Request-ID`), stores it in Python's `ContextVar` (`request_id_ctx`), attaches `X-Request-ID` to the response headers, and formats logs as JSON. Every log line emitted during that request automatically includes the same `request_id`—making debugging concurrent users in production logs straightforward, while never logging passwords or tokens.
+
+---
+
+## 10. Why We Have Both Unit Tests and Integration Tests
+
+| Test Type | Location | Database Used | What It Proves |
+|---|---|---|---|
+| **Unit tests** | `tests/unit/` | None (`FakeUnitOfWork` in memory) | Business rules, lockout math, password policy, rollback, last-admin, soft-delete guards run in milliseconds |
+| **Integration tests** | `tests/integration/` | Fresh Alembic-migrated test DB (`tests/conftest.py`) | Real HTTP routing, JWT auth/RBAC, Pydantic validation, SQL queries, unique constraints, and cross-tenant isolation |
+
+One command runs everything and reports service-layer coverage:
 ```powershell
 python -m pytest --cov=app.services --cov-report=term-missing -v
 ```
