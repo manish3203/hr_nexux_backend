@@ -213,6 +213,28 @@ curl -X PUT http://127.0.0.1:8000/api/v1/company \
   }'
 ```
 
+### 14. Departments (`POST/GET/PUT/DELETE /api/v1/departments`)
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/departments \
+  -H "Authorization: Bearer <ADMIN_OR_HR_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{ "name": "Engineering", "description": "Product development" }'
+
+curl "http://127.0.0.1:8000/api/v1/departments?search=eng&is_active=true" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+
+curl -X PUT http://127.0.0.1:8000/api/v1/departments/1 \
+  -H "Authorization: Bearer <ADMIN_OR_HR_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{ "name": "Core Engineering", "description": "Platform", "is_active": true }'
+
+curl -X DELETE http://127.0.0.1:8000/api/v1/departments/1 \
+  -H "Authorization: Bearer <ADMIN_OR_HR_TOKEN>"
+
+curl http://127.0.0.1:8000/api/v1/departments/1/employees \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+```
+
 ## Adding a New Module
 
 1. **Models & Migration**: Add SQLAlchemy ORM models in `app/models/`, import them in `app/models/__init__.py`, and create a versioned migration via `python -m alembic revision --autogenerate -m "..."` + `python -m alembic upgrade head`.

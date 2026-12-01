@@ -144,6 +144,22 @@ class ForbiddenUserActionError(DomainError):
     status_code = 400
 
 
+class DuplicateDepartmentError(DomainError):
+    """Raised when a department name already exists within the company."""
+
+    code = "DUPLICATE_DEPARTMENT"
+    message = "Department with this name already exists in the company"
+    status_code = 409
+
+
+class DepartmentHasEmployeesError(DomainError):
+    """Raised when attempting to delete a department that still has active employees."""
+
+    code = "DEPARTMENT_HAS_EMPLOYEES"
+    message = "Cannot delete department while active employees are assigned"
+    status_code = 400
+
+
 class RoleAlreadyAssignedError(DomainError):
     """Raised when attempting to assign a role the user already holds."""
 

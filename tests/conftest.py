@@ -86,7 +86,13 @@ def db_session(test_engine) -> Generator[Session, None, None]:
         session.rollback()
         session.close()
         with test_engine.begin() as conn:
-            for table in ("user_roles", "users", "employees", "companies"):
+            for table in (
+                "user_roles",
+                "users",
+                "employees",
+                "departments",
+                "companies",
+            ):
                 conn.execute(text(f"DELETE FROM {table}"))
 
 

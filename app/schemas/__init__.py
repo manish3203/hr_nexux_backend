@@ -14,6 +14,14 @@ from app.schemas.auth import (
 )
 from app.schemas.common import ErrorResponse
 from app.schemas.company import CompanyDetailsResponse, UpdateCompanyRequest
+from app.schemas.department import (
+    CreateDepartmentRequest,
+    DepartmentDeleteResponse,
+    DepartmentEmployeesResponse,
+    DepartmentListResponse,
+    DepartmentResponse,
+    UpdateDepartmentRequest,
+)
 from app.schemas.health import DatabaseHealthResponse, HealthResponse
 from app.schemas.user import (
     AssignRoleRequest,
@@ -35,9 +43,14 @@ __all__ = [
     "ChangePasswordResponse",
     "CompanyDetailsResponse",
     "CompanySummary",
+    "CreateDepartmentRequest",
     "CreateUserRequest",
     "CreateUserResponse",
     "DatabaseHealthResponse",
+    "DepartmentDeleteResponse",
+    "DepartmentEmployeesResponse",
+    "DepartmentListResponse",
+    "DepartmentResponse",
     "EmployeeSummary",
     "ErrorResponse",
     "HealthResponse",
@@ -51,6 +64,7 @@ __all__ = [
     "RoleSummary",
     "TokenStatusResponse",
     "UpdateCompanyRequest",
+    "UpdateDepartmentRequest",
     "UserListItem",
     "UserListResponse",
     "UserRolesResponse",

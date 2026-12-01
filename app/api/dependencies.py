@@ -9,6 +9,7 @@ from app.db.unit_of_work import SqlAlchemyUnitOfWork
 from app.repositories.interfaces import UnitOfWorkProtocol
 from app.services.auth_service import AuthService
 from app.services.company_service import CompanyService
+from app.services.department_service import DepartmentService
 from app.services.user_service import UserService
 
 
@@ -38,3 +39,10 @@ def get_company_service(
 ) -> CompanyService:
     """Inject UnitOfWork into CompanyService."""
     return CompanyService(uow=uow)
+
+
+def get_department_service(
+    uow: UnitOfWorkProtocol = Depends(get_uow),
+) -> DepartmentService:
+    """Inject UnitOfWork into DepartmentService."""
+    return DepartmentService(uow=uow)

@@ -2,9 +2,10 @@
 
 from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.models.auth import User
 from app.models.employee import Employee
 
 
@@ -46,6 +47,41 @@ class EmployeeRepository:
                 Employee.employee_code == employee_code,
             )
         )
+
+    def list_by_department_and_company(
+        self, department_id: int, company_id: int
+    ) -> list[Employee]:
+        """List all employees assigned to a department within a company."""
+        return list(
+            self._session.scalars(
+                select(Employee)
+                .where(
+                    Employee.company_id == company_id,
+                    Employee.department_id == department_id,
+                )
+                .order_by(Employee.id)
+            ).all()
+        )
+
+    def count_active_by_department(
+        self, department_id: int, company_id: int
+    ) -> int:
+        """Count active employees currently assigned to a department."""
+        inactive_statuses = ("INACTIVE", "TERMINATED", "RESIGNED")
+        stmt = (
+            select(func.count(Employee.id))
+            .outerjoin(User, User.employee_id == Employee.id)
+            .where(
+                Employee.company_id == company_id,
+                Employee.department_id == department_id,
+                or_(
+                    Employee.employment_status.is_(None),
+                    func.upper(Employee.employment_status).notin_(inactive_statuses),
+                ),
+                or_(User.id.is_(None), User.is_active.is_(True)),
+            )
+        )
+        return int(self._session.scalar(stmt) or 0)
 
     def create(
         self,

@@ -7,12 +7,14 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import (
     DomainError,
+    DuplicateDepartmentError,
     DuplicateEmailError,
     DuplicateEmployeeCodeError,
     DuplicateUsernameError,
     RoleAlreadyAssignedError,
 )
 from app.repositories.company_repository import CompanyRepository
+from app.repositories.department_repository import DepartmentRepository
 from app.repositories.employee_repository import EmployeeRepository
 from app.repositories.role_repository import RoleRepository
 from app.repositories.user_repository import UserRepository
@@ -24,6 +26,7 @@ class SqlAlchemyUnitOfWork:
     def __init__(self, session: Session) -> None:
         self._session = session
         self.companies = CompanyRepository(session)
+        self.departments = DepartmentRepository(session)
         self.employees = EmployeeRepository(session)
         self.users = UserRepository(session)
         self.roles = RoleRepository(session)
@@ -64,6 +67,8 @@ def _map_integrity_error(exc: IntegrityError) -> DomainError:
         return DuplicateUsernameError()
     if "uq_employees_company_code" in detail:
         return DuplicateEmployeeCodeError()
+    if "uq_departments_company_name" in detail:
+        return DuplicateDepartmentError()
     if "uq_user_roles" in detail:
         return RoleAlreadyAssignedError()
     return DomainError("Database integrity constraint violated", code="INTEGRITY_ERROR", status_code=409)

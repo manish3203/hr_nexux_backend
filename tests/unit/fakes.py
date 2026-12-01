@@ -7,6 +7,7 @@ from types import TracebackType
 from app.models.auth import Role, User, UserRole
 from app.models.company import Company
 from app.models.employee import Employee
+from app.models.organization import Department
 
 
 class FakeCompanyRepository:
@@ -32,11 +33,89 @@ class FakeCompanyRepository:
         return company
 
 
+class FakeDepartmentRepository:
+    """In-memory fake department repository."""
+
+    def __init__(self, store: dict[int, Department]) -> None:
+        self._store = store
+
+    def get_by_id_and_company(
+        self, department_id: int, company_id: int
+    ) -> Department | None:
+        dept = self._store.get(department_id)
+        if dept is not None and dept.company_id == company_id:
+            return dept
+        return None
+
+    def get_by_company_and_name(
+        self, company_id: int, name: str
+    ) -> Department | None:
+        target = name.lower()
+        return next(
+            (
+                d
+                for d in self._store.values()
+                if d.company_id == company_id and d.name.lower() == target
+            ),
+            None,
+        )
+
+    def list_by_company(
+        self,
+        company_id: int,
+        *,
+        search: str | None = None,
+        is_active: bool | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[Department], int]:
+        matched: list[Department] = []
+        term = search.strip().lower() if search else None
+        for dept in sorted(self._store.values(), key=lambda d: d.id):
+            if dept.company_id != company_id:
+                continue
+            if is_active is not None and bool(dept.is_active) is not is_active:
+                continue
+            if term:
+                haystack = f"{dept.name} {dept.description or ''}".lower()
+                if term not in haystack:
+                    continue
+            matched.append(dept)
+        return matched[offset : offset + limit], len(matched)
+
+    def create(
+        self,
+        *,
+        company_id: int,
+        name: str,
+        description: str | None = None,
+    ) -> Department:
+        next_id = max(self._store.keys(), default=0) + 1
+        dept = Department(
+            id=next_id,
+            company_id=company_id,
+            name=name,
+            description=description,
+            is_active=True,
+        )
+        self._store[next_id] = dept
+        return dept
+
+    def save(self, department: Department) -> Department:
+        self._store[department.id] = department
+        return department
+
+
 class FakeEmployeeRepository:
     """In-memory fake employee repository."""
 
-    def __init__(self, store: dict[int, Employee]) -> None:
+    def __init__(
+        self,
+        store: dict[int, Employee],
+        users_store: dict[int, User] | None = None,
+    ) -> None:
         self._store = store
+        self._users_store = users_store if users_store is not None else {}
 
     def get_by_id(self, employee_id: int) -> Employee | None:
         return self._store.get(employee_id)
@@ -68,6 +147,37 @@ class FakeEmployeeRepository:
             ),
             None,
         )
+
+    def list_by_department_and_company(
+        self, department_id: int, company_id: int
+    ) -> list[Employee]:
+        return [
+            e
+            for e in sorted(self._store.values(), key=lambda emp: emp.id)
+            if e.company_id == company_id and e.department_id == department_id
+        ]
+
+    def count_active_by_department(
+        self, department_id: int, company_id: int
+    ) -> int:
+        inactive_statuses = {"INACTIVE", "TERMINATED", "RESIGNED"}
+        count = 0
+        for emp in self._store.values():
+            if emp.company_id != company_id or emp.department_id != department_id:
+                continue
+            if (
+                emp.employment_status is not None
+                and emp.employment_status.upper() in inactive_statuses
+            ):
+                continue
+            linked_user = next(
+                (u for u in self._users_store.values() if u.employee_id == emp.id),
+                None,
+            )
+            if linked_user is not None and not linked_user.is_active:
+                continue
+            count += 1
+        return count
 
     def create(
         self,
@@ -263,6 +373,7 @@ class FakeUnitOfWork:
 
     def __init__(self, *, seed_roles: bool = True) -> None:
         self.companies_store: dict[int, Company] = {}
+        self.departments_store: dict[int, Department] = {}
         self.employees_store: dict[int, Employee] = {}
         self.users_store: dict[int, User] = {}
         self.roles_store: dict[int, Role] = {}
@@ -273,7 +384,8 @@ class FakeUnitOfWork:
                 self.roles_store[idx] = Role(id=idx, name=name, description=f"{name} role")
 
         self.companies = FakeCompanyRepository(self.companies_store)
-        self.employees = FakeEmployeeRepository(self.employees_store)
+        self.departments = FakeDepartmentRepository(self.departments_store)
+        self.employees = FakeEmployeeRepository(self.employees_store, self.users_store)
         self.users = FakeUserRepository(self.users_store, self.employees_store)
         self.roles = FakeRoleRepository(
             self.roles_store,
@@ -288,6 +400,7 @@ class FakeUnitOfWork:
     def __enter__(self) -> "FakeUnitOfWork":
         self._snapshot = (
             deepcopy(self.companies_store),
+            deepcopy(self.departments_store),
             deepcopy(self.employees_store),
             deepcopy(self.users_store),
             deepcopy(self.roles_store),
@@ -313,9 +426,11 @@ class FakeUnitOfWork:
     def rollback(self) -> None:
         self.rolled_back = True
         if self._snapshot is not None:
-            c, e, u, r, ur = self._snapshot
+            c, d, e, u, r, ur = self._snapshot
             self.companies_store.clear()
             self.companies_store.update(c)  # type: ignore[arg-type]
+            self.departments_store.clear()
+            self.departments_store.update(d)  # type: ignore[arg-type]
             self.employees_store.clear()
             self.employees_store.update(e)  # type: ignore[arg-type]
             self.users_store.clear()

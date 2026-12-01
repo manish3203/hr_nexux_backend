@@ -1,9 +1,11 @@
 """Repository package exports."""
 
 from app.repositories.company_repository import CompanyRepository
+from app.repositories.department_repository import DepartmentRepository
 from app.repositories.employee_repository import EmployeeRepository
 from app.repositories.interfaces import (
     CompanyRepositoryProtocol,
+    DepartmentRepositoryProtocol,
     EmployeeRepositoryProtocol,
     RoleRepositoryProtocol,
     UnitOfWorkProtocol,
@@ -15,6 +17,8 @@ from app.repositories.user_repository import UserRepository
 __all__ = [
     "CompanyRepository",
     "CompanyRepositoryProtocol",
+    "DepartmentRepository",
+    "DepartmentRepositoryProtocol",
     "EmployeeRepository",
     "EmployeeRepositoryProtocol",
     "RoleRepository",

@@ -7,6 +7,7 @@ from typing import Protocol
 from app.models.auth import Role, User, UserRole
 from app.models.company import Company
 from app.models.employee import Employee
+from app.models.organization import Department
 
 
 class CompanyRepositoryProtocol(Protocol):
@@ -25,6 +26,12 @@ class EmployeeRepositoryProtocol(Protocol):
     def get_by_id_and_company(self, employee_id: int, company_id: int) -> Employee | None: ...
     def get_by_company_and_email(self, company_id: int, email: str) -> Employee | None: ...
     def get_by_company_and_code(self, company_id: int, employee_code: str) -> Employee | None: ...
+    def list_by_department_and_company(
+        self, department_id: int, company_id: int
+    ) -> list[Employee]: ...
+    def count_active_by_department(
+        self, department_id: int, company_id: int
+    ) -> int: ...
     def create(
         self,
         *,
@@ -81,10 +88,39 @@ class RoleRepositoryProtocol(Protocol):
     ) -> int: ...
 
 
+class DepartmentRepositoryProtocol(Protocol):
+    """Data-access contract for departments."""
+
+    def get_by_id_and_company(
+        self, department_id: int, company_id: int
+    ) -> Department | None: ...
+    def get_by_company_and_name(
+        self, company_id: int, name: str
+    ) -> Department | None: ...
+    def list_by_company(
+        self,
+        company_id: int,
+        *,
+        search: str | None = None,
+        is_active: bool | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[Department], int]: ...
+    def create(
+        self,
+        *,
+        company_id: int,
+        name: str,
+        description: str | None = None,
+    ) -> Department: ...
+    def save(self, department: Department) -> Department: ...
+
+
 class UnitOfWorkProtocol(Protocol):
     """Transaction boundary coordinating repository operations."""
 
     companies: CompanyRepositoryProtocol
+    departments: DepartmentRepositoryProtocol
     employees: EmployeeRepositoryProtocol
     users: UserRepositoryProtocol
     roles: RoleRepositoryProtocol
