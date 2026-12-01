@@ -26,3 +26,9 @@ class CompanyRepository:
         self._session.add(company)
         self._session.flush()
         return company
+
+    def save(self, company: Company) -> Company:
+        """Stage modifications on an existing company and flush."""
+        self._session.add(company)
+        self._session.flush()
+        return company

@@ -8,6 +8,7 @@ from app.db.session import get_db
 from app.db.unit_of_work import SqlAlchemyUnitOfWork
 from app.repositories.interfaces import UnitOfWorkProtocol
 from app.services.auth_service import AuthService
+from app.services.company_service import CompanyService
 from app.services.user_service import UserService
 
 
@@ -30,3 +31,10 @@ def get_user_service(
 ) -> UserService:
     """Inject UnitOfWork and validated Settings into UserService."""
     return UserService(uow=uow, settings=settings)
+
+
+def get_company_service(
+    uow: UnitOfWorkProtocol = Depends(get_uow),
+) -> CompanyService:
+    """Inject UnitOfWork into CompanyService."""
+    return CompanyService(uow=uow)

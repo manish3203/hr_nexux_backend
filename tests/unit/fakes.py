@@ -27,6 +27,10 @@ class FakeCompanyRepository:
         self._store[next_id] = company
         return company
 
+    def save(self, company: Company) -> Company:
+        self._store[company.id] = company
+        return company
+
 
 class FakeEmployeeRepository:
     """In-memory fake employee repository."""

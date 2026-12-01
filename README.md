@@ -193,6 +193,26 @@ curl http://127.0.0.1:8000/api/v1/me \
   -H "Authorization: Bearer <ACCESS_TOKEN>"
 ```
 
+### 12. Get Own Company (`GET /api/v1/company`)
+```bash
+curl http://127.0.0.1:8000/api/v1/company \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+```
+
+### 13. Update Own Company (`PUT /api/v1/company`) — `ADMIN`
+```bash
+curl -X PUT http://127.0.0.1:8000/api/v1/company \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Acme Corp Global",
+    "email": "contact@acme.com",
+    "phone": "+1-555-0199",
+    "address": "100 Market Street, Suite 400",
+    "website": "https://acme.com"
+  }'
+```
+
 ## Adding a New Module
 
 1. **Models & Migration**: Add SQLAlchemy ORM models in `app/models/`, import them in `app/models/__init__.py`, and create a versioned migration via `python -m alembic revision --autogenerate -m "..."` + `python -m alembic upgrade head`.

@@ -8,6 +8,11 @@ from app.services.auth_service import (
     TokenStatusResult,
     UserDTO,
 )
+from app.services.company_service import (
+    CompanyDetailsDTO,
+    CompanyService,
+    UpdateCompanyCommand,
+)
 from app.services.user_service import (
     CreatedUserResult,
     CreateUserCommand,
@@ -25,6 +30,8 @@ __all__ = [
     "AuthService",
     "AuthSessionResult",
     "CompanyDTO",
+    "CompanyDetailsDTO",
+    "CompanyService",
     "CreateUserCommand",
     "CreatedUserResult",
     "EmployeeDTO",
@@ -33,6 +40,7 @@ __all__ = [
     "ResetPasswordResult",
     "RoleDTO",
     "TokenStatusResult",
+    "UpdateCompanyCommand",
     "UserDTO",
     "UserListItemDTO",
     "UserListResult",
